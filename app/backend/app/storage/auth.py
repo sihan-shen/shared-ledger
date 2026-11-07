@@ -1,0 +1,220 @@
+"""Persistent accounts and opaque sessions; no client-supplied identity is trusted."""
+
+import hashlib
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import psycopg
+from psycopg import Connection
+from psycopg.rows import dict_row
+
+from app.application.auth import AuthenticationError, AuthService, PasswordChangeRequired
+from app.domain.accounts import User
+
+SESSION_LIFETIME = timedelta(hours=8)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionPrincipal:
+    user_id: UUID
+    account: str
+    display_name: str
+    must_change_password: bool
+    csrf_token: str
+    expires_at: datetime
+
+
+def _user(row: dict) -> User:
+    return User(
+        **{
+            key: row[key]
+            for key in (
+                "id",
+                "account",
+                "display_name",
+                "password_hash",
+                "must_change_password",
+                "active",
+                "failed_attempts",
+                "locked_until",
+                "credential_revision",
+            )
+        }
+    )
+
+
+def _token_digest(token: str) -> bytes:
+    if (
+        not isinstance(token, str)
+        or len(token) != 43
+        or any(
+            not (character.isascii() and (character.isalnum() or character in "-_"))
+            for character in token
+        )
+    ):
+        raise AuthenticationError("会话无效")
+    return hashlib.sha256(token.encode("ascii")).digest()
+
+
+class PostgresAuth:
+    def __init__(self, dsn: str) -> None:
+        self._dsn = dsn
+        self._rules = AuthService()
+
+    def provision_account(
+        self,
+        account: str,
+        display_name: str,
+        owner_label: str,
+        delivery_channel: str,
+        temporary_password: str,
+        operator: str,
+    ) -> UUID:
+        """Local maintenance only: the operator verifies the member list and delivers privately."""
+        if not owner_label.strip() or not delivery_channel.strip() or not operator.strip():
+            raise ValueError("须记录领用人、本人交付渠道及开通操作人")
+        user = User(
+            uuid4(), account, display_name, self._rules.passwords.encode(temporary_password)
+        )
+        with psycopg.connect(self._dsn) as connection:
+            connection.execute(
+                "INSERT INTO users (id, account, display_name, owner_label, delivery_channel, "
+                "password_hash) VALUES (%s,%s,%s,%s,%s,%s)",
+                (
+                    user.id,
+                    user.account,
+                    user.display_name,
+                    owner_label,
+                    delivery_channel,
+                    user.password_hash,
+                ),
+            )
+            self._audit(connection, user.id, "OPEN", operator)
+        return user.id
+
+    def login(self, account: str, password: str) -> tuple[str, SessionPrincipal]:
+        with psycopg.connect(self._dsn) as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute("SELECT * FROM users WHERE account=%s FOR UPDATE", (account,))
+                row = cursor.fetchone()
+            user, accepted = self._rules.login(
+                _user(row) if row else None, password, datetime.now(UTC)
+            )
+            if user is not None:
+                connection.execute(
+                    "UPDATE users SET failed_attempts=%s, locked_until=%s WHERE id=%s",
+                    (user.failed_attempts, user.locked_until, user.id),
+                )
+            self._audit(
+                connection, user.id if user else None, "LOGIN" if accepted else "LOGIN_FAILED"
+            )
+            issued = self._issue(connection, user) if accepted else None
+        # Failures must commit their counter and suspension before returning an error.
+        if issued is None:
+            raise AuthenticationError("账号或凭据无效，请核对后重试或稍后再试")
+        return issued
+
+    def current_session(self, token: str, *, allow_restricted: bool = False) -> SessionPrincipal:
+        with psycopg.connect(self._dsn) as connection:
+            user, principal = self._load_session(connection, token)
+            if user.must_change_password and not allow_restricted:
+                raise PasswordChangeRequired("请先修改临时密码")
+        return principal
+
+    def change_password(
+        self,
+        token: str,
+        current_password: str,
+        new_password: str,
+    ) -> tuple[str, SessionPrincipal]:
+        with psycopg.connect(self._dsn) as connection:
+            user, _ = self._load_session(connection, token, lock_user=True)
+            changed = self._rules.change_password(user, current_password, new_password)
+            connection.execute(
+                "UPDATE users SET password_hash=%s, must_change_password=false, "
+                "credential_revision=%s, failed_attempts=0, locked_until=NULL WHERE id=%s",
+                (changed.password_hash, changed.credential_revision, changed.id),
+            )
+            connection.execute("DELETE FROM auth_sessions WHERE user_id=%s", (user.id,))
+            self._audit(connection, user.id, "PASSWORD_CHANGED")
+            return self._issue(connection, changed)
+
+    def logout(self, token: str) -> None:
+        with psycopg.connect(self._dsn) as connection:
+            user, _ = self._load_session(connection, token, lock_user=True)
+            connection.execute(
+                "DELETE FROM auth_sessions WHERE token_digest=%s", (_token_digest(token),)
+            )
+            self._audit(connection, user.id, "LOGOUT")
+
+    @staticmethod
+    def _issue(connection: Connection, user: User) -> tuple[str, SessionPrincipal]:
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        expires = datetime.now(UTC) + SESSION_LIFETIME
+        connection.execute(
+            "INSERT INTO auth_sessions "
+            "(token_digest,user_id,credential_revision,csrf_token,expires_at) "
+            "VALUES (%s,%s,%s,%s,%s)",
+            (_token_digest(token), user.id, user.credential_revision, csrf, expires),
+        )
+        return token, SessionPrincipal(
+            user.id,
+            user.account,
+            user.display_name,
+            user.must_change_password,
+            csrf,
+            expires,
+        )
+
+    @staticmethod
+    def _load_session(
+        connection: Connection,
+        token: str,
+        *,
+        lock_user: bool = False,
+    ) -> tuple[User, SessionPrincipal]:
+        digest = _token_digest(token)
+        if lock_user:
+            owner = connection.execute(
+                "SELECT user_id FROM auth_sessions WHERE token_digest=%s", (digest,)
+            ).fetchone()
+            if owner is None:
+                raise AuthenticationError("会话无效")
+            connection.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (owner[0],))
+            # Use a fresh statement after the user lock: logout may have revoked the session
+            # while this command was waiting. All session writers lock this same user first.
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                "SELECT u.*,s.credential_revision AS session_revision,s.csrf_token,s.expires_at "
+                "FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_digest=%s",
+                (digest,),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            raise AuthenticationError("会话无效")
+        user = _user(row)
+        if (
+            not user.active
+            or row["expires_at"] <= datetime.now(UTC)
+            or row["session_revision"] != user.credential_revision
+        ):
+            raise AuthenticationError("会话无效")
+        return user, SessionPrincipal(
+            user.id,
+            user.account,
+            user.display_name,
+            user.must_change_password,
+            row["csrf_token"],
+            row["expires_at"],
+        )
+
+    @staticmethod
+    def _audit(
+        connection: Connection, user_id: UUID | None, action: str, operator: str | None = None
+    ) -> None:
+        connection.execute(
+            "INSERT INTO account_audit_logs (id,user_id,action,operator) VALUES (%s,%s,%s,%s)",
+            (uuid4(), user_id, action, operator),
+        )

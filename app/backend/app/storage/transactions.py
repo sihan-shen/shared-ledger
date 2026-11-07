@@ -27,19 +27,24 @@ class PostgresTransactions:
         self._dsn = dsn
 
     def initialize(self) -> None:
-        """Apply the initial schema to a dedicated database exactly once."""
+        """Apply the two required schema versions in order, without rewriting old SQL."""
         with psycopg.connect(self._dsn) as connection:
             connection.execute("SELECT pg_advisory_xact_lock(427001)")
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS ledger_schema (version integer PRIMARY KEY)"
             )
-            versions = connection.execute("SELECT version FROM ledger_schema").fetchall()
-            if versions == [(1,)]:
-                return
-            if versions:
+            versions = connection.execute(
+                "SELECT version FROM ledger_schema ORDER BY version"
+            ).fetchall()
+            scripts = ("001_initial.sql", "002_auth.sql")
+            if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
+                versions
+            ) > len(scripts):
                 raise RuntimeError("数据库结构版本不受支持")
-            connection.execute(Path(__file__).with_name("001_initial.sql").read_text())
-            connection.execute("INSERT INTO ledger_schema VALUES (1)")
+            for number, script in enumerate(scripts, start=1):
+                if number > len(versions):
+                    connection.execute(Path(__file__).with_name(script).read_text())
+                    connection.execute("INSERT INTO ledger_schema VALUES (%s)", (number,))
 
     def create_draft(
         self, ledger_id: UUID, version_id: UUID, user_id: UUID, content: TransactionContent
