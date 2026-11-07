@@ -8,10 +8,15 @@
 | [chat.txt](chat.txt) | 需求访谈、AI辅助与审核记录 |
 | [实验一资料](docs/lab1/README.md) | 访谈、需求整理过程与LaTeX报告源文件 |
 | [实验二资料](docs/lab2/README.md) | 架构、PlantUML、SDS tokens、本地UI原型与报告 |
+| [实验三实现设计](docs/lab3/README.md) | 41条需求到模型、服务、API和页面的映射；状态、权限、事务及待确认项 |
+| [正式应用工程](app/README.md) | 最小可启动前后端、依赖锁及统一运行说明；前端仍为内存原型 |
+| [领域词汇](CONTEXT.md) | 用户与成员、录入人与经手人、生效版本、还款与纠错等概念 |
 | [提交成品](submissions/README.md) | 两次实验的本地报告、ZIP及解压目录位置 |
 | [HANDOFF.md](HANDOFF.md) | 当前进展、关键约束和继续工作入口 |
 
 ## 本地UI原型
+
+实验三最小工程的运行方式和当前范围统一见[应用说明](app/README.md)。下方命令仍用于实验二原型。
 
 ```bash
 cd docs/lab2/ui-prototype
@@ -33,6 +38,7 @@ python3 docs/lab2/report-draft/package_submission.py
 ## 目录约定
 
 - 当前设计及源码放在`docs/lab2/`；早期HTML、Figma与视觉比较材料放在`docs/lab2/archive/`。
+- 实验三开发设计放在`docs/lab3/`；正式应用在`app/`，包含自己的tokens和组件来源材料，不跨目录依赖实验二原型。
 - 访谈、课程模板和过程资料纳入版本控制；依赖、工具缓存、编译日志及临时渲染图由`.gitignore`排除。
 - 报告引用的图片与已审阅PDF保存在`report-draft/`，提交ZIP及其解压副本统一放在`submissions/`，留在本机。
 - 实验一的`lab1-ai-draft`、`lab1-final`标签保留原历史；根目录需求文件和访谈记录继续作为基线。

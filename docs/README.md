@@ -4,6 +4,7 @@
 | --- | --- |
 | [lab1/](lab1/README.md) | 实验一访谈、整理过程与报告源文件 |
 | [lab2/](lab2/README.md) | 实验二架构、UML、UI原型与报告 |
+| [lab3/](lab3/README.md) | 实验三需求实现映射、领域数据设计、API与页面对应及差异清单 |
 | [templates/lab1/](templates/lab1/) | 课程下发的实验一模板 |
 | [superpowers/plans/](superpowers/plans/) | 已执行的项目计划 |
 | [maintenance/](maintenance/) | 仓库整理及验证记录 |

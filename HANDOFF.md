@@ -2,28 +2,22 @@
 
 ## 当前目标与进展
 
-2026-11-06：按用户要求整理仓库并commit。已按实验归拢资料、集中提交成品、合并相同解压副本，更新脚本和文档入口。静态、构建、归档内容及暂存范围核对完成。本次提交主题：`chore: organize lab materials and track UI prototype`。
+2026-11-07：用户批准再次收敛，并明确要求“最小实现、面向对象、组件、解耦合”。第二步只保留可启动前后端、依赖锁和统一说明；真实业务尚未实现。本轮按设计、最小API、独立前端、运行说明与交接四批组织本地提交，以git log为准；未推送远程。
 
-## 重要决定与文件
+## 重要决定与相关文件
 
-- 根requirements.md、chat.txt继续作为需求基线；lab1-ai-draft和lab1-final标签保留。
-- docs/lab1保存访谈、整理过程与报告LaTeX；docs/templates/lab1保存课程模板。
-- docs/lab2保留当前方案、uml、tokens、ui-prototype与report-draft；旧HTML、视觉对比、Figma草图和旧submit放archive。
-- submissions/lab1和submissions/lab2集中本地成品；实验二ZIP名称与39个包内文件不变。唯一解压副本保存在submissions/lab2，原.stage重复副本已逐文件比较后合并。
-- .gitignore正常跟踪源码和设计材料，忽略依赖、dist、.cache、临时渲染、LaTeX产物及提交成品。
-- docs/lab2/report-draft/package_submission.py改用submissions/lab2；uml/render.sh工具路径改为.cache/plantuml；export_ui.cjs运行时可配置。
-- 报告保持15页黑灰版、4种UML及3页17界面总览，不含参考资料、Git章节和具体模型名称；AI表为8类，报告修订子项归入报告整理。UI继续用SDS青绿。
-- 本人确认的参与方式为先设计架构、讨论技术栈/UI风格、AI生成UML后人工审核；不将AI实现冒称手工修改。
+- 第二步说明统一在`app/README.md`，已移除重复实施记录和实施计划。前端保持原型组件／路由、工程内tokens及组件来源；后端仅`app/backend/app/main.py`，提供单一`/api/health`与API文档。
+- 移除未被业务使用的config／Database封装、Alembic配置及数据库相关依赖；后端依赖仅FastAPI／Uvicorn及开发用Ruff，使用uv锁、不分发打包。前端npm锁与本机API代理保持。
+- 最小实现、面向对象、组件化及解耦原则已写入运行说明与`docs/lab3/领域与数据设计.md`。领域对象封装行为和不变量；应用服务协调对象、权限查询与事务；领域不依赖React／FastAPI／数据库会话。React继续用职责单一的函数组件；不预建空类、通用框架或抽象层。
+- 第一步41需求／9图／15类／17页面的映射保留，业务基线仍为根requirements.md V0.3，DC-001／002不重开。原型自审依据、说明长度等差异在真实业务接入时纠正，不修改实验二档案。
+- 之前的部署、状态展示、分发、空迁移、私有PostgreSQL及其缓存已清理。无后台服务，不在本步重新建立数据库。
+- 课程截止北京时间2026-11-29 23:59，代码须大于1500行；实验三报告本人独立撰写，不使用AI辅助。实验一／二资料与提交成品组织不变。
 
-## 核验与约束
+## 验证实际执行
 
-- `npm run build`通过，Python/Node/shell语法与JSON配置通过；新的Java缓存路径可运行。
-- 根目录及各实验README的导航链接、打包脚本路径均有效。
-- 实验二ZIP内39项与解压目录和素材直接比较一致，实验一ZIP基线及根requirements/chat内容不变；两个实验一标签保留。
-- 依赖、构建目录、工具、报告临时渲染和成品均被Git忽略。详细映射与核验见docs/maintenance/2026-11-06-repository-organization.md。
+- 本轮离线同步／锁一致性、后端Ruff check／format及Python compileall通过；文档本地链接与git diff --check通过，已核对删除范围和最终依赖。前端代码本轮未修改，未重复构建，沿用上一轮通过的TypeScript／Vite结果。
+- 分批提交前核对暂存diff、空白及忽略范围，缓存／虚拟环境／构建产物未纳入提交；代码未变化，未重复构建。不新增或运行测试／冒烟测试／哈希检查，未推送或生成实验三报告。
 
-不新增/运行软件测试，不执行哈希检查。没有推送远程或上传课程系统。旧一次性过程脚本仅作档案，不直接重跑。
+## 下一步与待确认
 
-## 下一步
-
-本轮完成后以commit记录为准。继续开发从根README及docs/lab2/README进入；更改报告/素材后保留旧成品再打包。
+从最小领域行为开始实现真实业务，按需增加存储和迁移。G08维护专用账号建账及G09退出成员历史预算范围仍待确认；环境、备份、兼容实机、人员及旧数据存量按实际需要落实。不要再以完善骨架为由扩展基础设施。
