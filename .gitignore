@@ -1,6 +1,8 @@
 # Dependencies and local tool installations
 **/node_modules/
 **/dist/
+**/.venv/
+**/.ruff_cache/
 **/.sites-runtime/
 /.cache/
 /.stage/
