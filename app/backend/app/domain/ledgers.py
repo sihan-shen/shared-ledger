@@ -1,0 +1,129 @@
+"""Current ledger facts and the rules needed by first-entry commands."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from uuid import UUID
+
+from app.domain.transactions import TransactionContent, TransactionType
+
+
+class LedgerStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    ARCHIVED = "ARCHIVED"
+    DELETED = "DELETED"
+
+
+class MembershipStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    LEFT = "LEFT"
+
+
+class MembershipRole(StrEnum):
+    MEMBER = "MEMBER"
+    ADMIN = "ADMIN"
+    REVIEWER = "REVIEWER"
+
+
+@dataclass(frozen=True, slots=True)
+class Membership:
+    id: UUID
+    ledger_id: UUID
+    user_id: UUID
+    join_seq: int
+    status: MembershipStatus
+    roles: frozenset[MembershipRole]
+
+    def __post_init__(self) -> None:
+        if any(not isinstance(value, UUID) for value in (self.id, self.ledger_id, self.user_id)):
+            raise ValueError("成员、账本和账号必须使用有效ID")
+        if type(self.join_seq) is not int or self.join_seq < 1:
+            raise ValueError("首次加入序号必须是正整数")
+        roles = frozenset(self.roles)
+        if not isinstance(self.status, MembershipStatus) or any(
+            not isinstance(role, MembershipRole) for role in roles
+        ):
+            raise ValueError("成员状态或角色无效")
+        if self.status == MembershipStatus.ACTIVE and not roles:
+            raise ValueError("在册成员必须有角色")
+        if self.status == MembershipStatus.LEFT and roles:
+            raise ValueError("退出成员不能保留有效角色")
+        object.__setattr__(self, "roles", roles)
+
+    def require_reviewer(self) -> None:
+        if self.status != MembershipStatus.ACTIVE or MembershipRole.REVIEWER not in self.roles:
+            raise PermissionError("当前成员没有审核权限")
+
+
+@dataclass(frozen=True, slots=True)
+class Category:
+    id: UUID
+    ledger_id: UUID
+    type: TransactionType
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, UUID) or not isinstance(self.ledger_id, UUID):
+            raise ValueError("分类和账本必须使用有效ID")
+        if not isinstance(self.type, TransactionType) or type(self.enabled) is not bool:
+            raise ValueError("分类类型或启用状态无效")
+
+
+@dataclass(frozen=True, slots=True)
+class Ledger:
+    """An immutable snapshot loaded by trusted application code for each command."""
+
+    id: UUID
+    status: LedgerStatus
+    memberships: tuple[Membership, ...]
+    categories: tuple[Category, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, UUID) or not isinstance(self.status, LedgerStatus):
+            raise ValueError("账本ID或状态无效")
+        members, categories = tuple(self.memberships), tuple(self.categories)
+        if any(
+            not isinstance(member, Membership) or member.ledger_id != self.id for member in members
+        ):
+            raise ValueError("成员必须属于此账本")
+        if any(
+            not isinstance(category, Category) or category.ledger_id != self.id
+            for category in categories
+        ):
+            raise ValueError("分类必须属于此账本")
+        for values in (
+            [member.id for member in members],
+            [member.user_id for member in members],
+            [member.join_seq for member in members],
+            [category.id for category in categories],
+        ):
+            if len(set(values)) != len(values):
+                raise ValueError("账本内成员、账号、加入序号及分类分别不能重复")
+        object.__setattr__(self, "memberships", members)
+        object.__setattr__(self, "categories", categories)
+
+    def require_open(self) -> None:
+        if self.status != LedgerStatus.ACTIVE:
+            raise PermissionError("仅使用中账本允许此操作")
+
+    def require_member(self, membership_id: UUID) -> Membership:
+        member = next((item for item in self.memberships if item.id == membership_id), None)
+        if member is None or member.status != MembershipStatus.ACTIVE:
+            raise PermissionError("必须是本账本的在册成员")
+        return member
+
+    def member_for_user(self, user_id: UUID) -> Membership:
+        member = next((item for item in self.memberships if item.user_id == user_id), None)
+        if member is None:
+            raise PermissionError("账号没有本账本成员身份")
+        return self.require_member(member.id)
+
+    def validate_content(self, content: TransactionContent) -> None:
+        if not isinstance(content, TransactionContent):
+            raise ValueError("必须提供有效收支内容")
+        content.validate()
+        self.require_member(content.cash_actor_membership_id)
+        for share in content.allocation_plan.shares:
+            self.require_member(share.member_id)
+        category = next((item for item in self.categories if item.id == content.category_id), None)
+        if category is None or not category.enabled or category.type != content.type:
+            raise ValueError("分类必须属于本账本、已启用且与收支类型一致")

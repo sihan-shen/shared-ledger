@@ -1,0 +1,191 @@
+"""Local transaction-version behavior; application authorization is a separate boundary."""
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from enum import StrEnum
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from app.domain.allocations import AllocationPlan
+
+
+class TransactionType(StrEnum):
+    EXPENSE = "EXPENSE"
+    INCOME = "INCOME"
+
+
+class TransactionStatus(StrEnum):
+    DRAFT = "DRAFT"
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    WITHDRAWN = "WITHDRAWN"
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionContent:
+    """Immutable content shared by expense and income version behavior."""
+
+    type: TransactionType
+    occurred_on: date
+    category_id: UUID
+    cash_actor_membership_id: UUID
+    allocation_plan: AllocationPlan
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        if not isinstance(self.type, TransactionType):
+            raise ValueError("收支类型必须为支出或收入")
+        if type(self.occurred_on) is not date:
+            raise ValueError("发生日期必须为有效日期")
+        if self.occurred_on > datetime.now(ZoneInfo("Asia/Shanghai")).date():
+            raise ValueError("发生日期不能晚于北京时间今天")
+        if not isinstance(self.category_id, UUID):
+            raise ValueError("分类必须使用分类ID")
+        if not isinstance(self.cash_actor_membership_id, UUID):
+            raise ValueError("付款或收款人必须使用成员身份ID")
+        if not isinstance(self.allocation_plan, AllocationPlan):
+            raise ValueError("必须提供有效的分配方案")
+        if not isinstance(self.note, str) or len(self.note) > 200:
+            raise ValueError("说明最多200字，可留空")
+
+
+class TransactionVersion:
+    """Encapsulate draft editing and first review, without storage or HTTP dependencies.
+
+    Application services must verify current ledger/member/category permissions before
+    invoking commands. These methods enforce only local ownership, independence and state.
+    """
+
+    def __init__(
+        self,
+        id: UUID,
+        entered_by_membership_id: UUID,
+        content: TransactionContent,
+        *,
+        ledger_id: UUID,
+    ) -> None:
+        if any(not isinstance(value, UUID) for value in (id, ledger_id, entered_by_membership_id)):
+            raise ValueError("账本、版本和录入人必须使用有效ID")
+        if not isinstance(content, TransactionContent):
+            raise ValueError("必须提供有效收支内容")
+        content.validate()
+        self._id = id
+        self._ledger_id = ledger_id
+        self._entered_by_membership_id = entered_by_membership_id
+        self._content = content
+        self._status = TransactionStatus.DRAFT
+        self._row_revision = 1
+        self._reviewed_by_membership_id: UUID | None = None
+        self._reason: str | None = None
+
+    @property
+    def id(self) -> UUID:
+        return self._id
+
+    @property
+    def ledger_id(self) -> UUID:
+        return self._ledger_id
+
+    @property
+    def entered_by_membership_id(self) -> UUID:
+        return self._entered_by_membership_id
+
+    @property
+    def content(self) -> TransactionContent:
+        return self._content
+
+    @property
+    def status(self) -> TransactionStatus:
+        return self._status
+
+    @property
+    def row_revision(self) -> int:
+        return self._row_revision
+
+    @property
+    def reviewed_by_membership_id(self) -> UUID | None:
+        return self._reviewed_by_membership_id
+
+    @property
+    def reason(self) -> str | None:
+        return self._reason
+
+    def edit(self, actor_id: UUID, content: TransactionContent) -> None:
+        self._require_owner(actor_id)
+        self._require_editable()
+        if not isinstance(content, TransactionContent):
+            raise ValueError("必须提供有效收支内容")
+        content.validate()
+        if content.type != self._content.type:
+            raise ValueError("不能将已有支出改为收入或将收入改为支出")
+        self._content = content
+        self._row_revision += 1
+
+    def submit(self, actor_id: UUID) -> None:
+        self._require_owner(actor_id)
+        self._require_editable()
+        self._content.validate()
+        self._transition(TransactionStatus.PENDING)
+
+    def withdraw(self, actor_id: UUID, reason: str) -> None:
+        self._require_owner(actor_id)
+        self._require_pending()
+        self._transition(TransactionStatus.WITHDRAWN, reason=self._required_reason(reason))
+
+    def approve(self, reviewer_id: UUID) -> None:
+        self._require_reviewer(reviewer_id)
+        self._require_pending()
+        self._transition(TransactionStatus.APPROVED, reviewer_id=reviewer_id)
+
+    def reject(self, reviewer_id: UUID, reason: str) -> None:
+        self._require_reviewer(reviewer_id)
+        self._require_pending()
+        self._transition(
+            TransactionStatus.REJECTED,
+            reviewer_id=reviewer_id,
+            reason=self._required_reason(reason),
+        )
+
+    def _require_owner(self, actor_id: UUID) -> None:
+        if actor_id != self._entered_by_membership_id:
+            raise PermissionError("只有版本录入人可以执行此操作")
+
+    def _require_reviewer(self, reviewer_id: UUID) -> None:
+        if not isinstance(reviewer_id, UUID):
+            raise ValueError("审核人必须使用成员身份ID")
+        if reviewer_id == self._entered_by_membership_id:
+            raise PermissionError("不能审核自己录入的版本")
+
+    def _require_editable(self) -> None:
+        if self._status not in (
+            TransactionStatus.DRAFT,
+            TransactionStatus.REJECTED,
+            TransactionStatus.WITHDRAWN,
+        ):
+            raise ValueError("只有草稿、已驳回或已撤回版本可以编辑或提交")
+
+    def _require_pending(self) -> None:
+        if self._status != TransactionStatus.PENDING:
+            raise ValueError("只能处理待审核版本")
+
+    @staticmethod
+    def _required_reason(reason: str) -> str:
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("原因不能为空")
+        return reason.strip()
+
+    def _transition(
+        self,
+        status: TransactionStatus,
+        *,
+        reviewer_id: UUID | None = None,
+        reason: str | None = None,
+    ) -> None:
+        self._status = status
+        self._reviewed_by_membership_id = reviewer_id
+        self._reason = reason
+        self._row_revision += 1
