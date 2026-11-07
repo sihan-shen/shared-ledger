@@ -1,4 +1,4 @@
-"""First-entry commands; persistence, sessions and accounting effects are not yet wired."""
+"""First-entry rules, independent of persistence, authentication and accounting adapters."""
 
 from collections.abc import Callable
 from uuid import UUID
@@ -12,7 +12,7 @@ class TransactionService:
 
     user_id must be resolved by authentication before calling this service. Each command
     reloads ledger facts, so a previously granted role is not cached on this service.
-    A future storage adapter must put loading, mutation and saving in one transaction.
+    The storage adapter must put loading, mutation and saving in one transaction.
     """
 
     def __init__(self, load_ledger: Callable[[UUID], Ledger]) -> None:

@@ -82,6 +82,39 @@ class TransactionVersion:
         self._reviewed_by_membership_id: UUID | None = None
         self._reason: str | None = None
 
+    @classmethod
+    def restore(
+        cls,
+        id: UUID,
+        entered_by_membership_id: UUID,
+        content: TransactionContent,
+        *,
+        ledger_id: UUID,
+        status: TransactionStatus,
+        row_revision: int,
+        reviewed_by_membership_id: UUID | None = None,
+        reason: str | None = None,
+    ) -> "TransactionVersion":
+        """Reconstitute validated saved state without replaying business commands."""
+        if not isinstance(status, TransactionStatus):
+            raise ValueError("收支状态无效")
+        if type(row_revision) is not int or row_revision < 1:
+            raise ValueError("修订号必须是正整数")
+        version = cls(id, entered_by_membership_id, content, ledger_id=ledger_id)
+        if status in (TransactionStatus.APPROVED, TransactionStatus.REJECTED):
+            version._require_reviewer(reviewed_by_membership_id)
+        elif reviewed_by_membership_id is not None:
+            raise ValueError("未审核状态不能有审核人")
+        if status in (TransactionStatus.REJECTED, TransactionStatus.WITHDRAWN):
+            reason = version._required_reason(reason)
+        elif reason is not None:
+            raise ValueError("当前状态不能有驳回或撤回原因")
+        version._status = status
+        version._row_revision = row_revision
+        version._reviewed_by_membership_id = reviewed_by_membership_id
+        version._reason = reason
+        return version
+
     @property
     def id(self) -> UUID:
         return self._id
