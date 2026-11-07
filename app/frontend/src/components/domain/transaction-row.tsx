@@ -1,9 +1,15 @@
 import { CarFront, ShoppingBasket, Utensils, ReceiptText } from "lucide-react";
-import { memberName, type Transaction } from "@/data/demo";
+import { memberName, type MemberSummary, type Transaction } from "@/domain/ledger";
 import { MoneyText } from "./money-text";
 import { StatusBadge } from "./status-badge";
 
-export function TransactionRow({ transaction }: { transaction: Transaction }) {
+export function TransactionRow({
+  transaction,
+  members,
+}: {
+  transaction: Transaction;
+  members: readonly MemberSummary[];
+}) {
   const Icon =
     (
       { 餐饮: Utensils, 日用品: ShoppingBasket, 交通: CarFront } as Record<
@@ -18,9 +24,11 @@ export function TransactionRow({ transaction }: { transaction: Transaction }) {
           <Icon aria-hidden="true" className="size-5 text-muted-foreground" />
         </span>
         <div className="min-w-0">
-          <p className="font-medium break-words">{transaction.title}</p>
+          <p className="font-medium break-words">
+            {transaction.title || "未填写说明"}
+          </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {transaction.category} · {memberName(transaction.payerId)}垫付 ·{" "}
+            {transaction.category} · {memberName(members, transaction.payerId)}垫付 ·{" "}
             {transaction.date.slice(5)}
           </p>
         </div>

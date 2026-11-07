@@ -24,12 +24,13 @@ import { ReviewDetail } from "@/components/domain/review-detail";
 import { EmptyState } from "@/components/domain/empty-state";
 import { MemberAvatar } from "@/components/domain/member-avatar";
 import { AdminShell } from "@/layouts/app-shell";
-import { memberName, currentMemberId } from "@/data/demo";
+import { members, currentMemberId } from "@/data/demo";
+import { memberName } from "@/domain/ledger";
 import { cn } from "@/lib/utils";
 import { useLedger } from "@/state/ledger";
 
 export function AdminPage() {
-  const { state } = useLedger();
+  const { state, dispatch } = useLedger();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [selectedId, setSelectedId] = useState("");
@@ -40,15 +41,15 @@ export function AdminPage() {
     (item) =>
       (filter === "all" ||
         (filter === "mine"
-          ? item.payerId === currentMemberId
-          : item.payerId !== currentMemberId)) &&
-      `${item.title} ${memberName(item.payerId)} ${item.category}`.includes(
+          ? item.enteredById === currentMemberId
+          : item.enteredById !== currentMemberId)) &&
+      `${item.title || "未填写说明"} ${memberName(members, item.enteredById)} ${item.category}`.includes(
         query.trim(),
       ),
   );
   const selected =
     queue.find((item) => item.id === selectedId) ??
-    queue.find((item) => item.payerId !== currentMemberId) ??
+    queue.find((item) => item.enteredById !== currentMemberId) ??
     queue[0];
   return (
     <AdminShell>
@@ -85,7 +86,7 @@ export function AdminPage() {
             value={
               <>
                 {
-                  pending.filter((item) => item.payerId !== currentMemberId)
+                  pending.filter((item) => item.enteredById !== currentMemberId)
                     .length
                 }
                 <span className="ml-2 text-sm font-normal text-muted-foreground">
@@ -167,11 +168,11 @@ export function AdminPage() {
                         >
                           <TableCell className="whitespace-normal">
                             <p className="font-medium break-words">
-                              {item.title}
+                              {item.title || "未填写说明"}
                             </p>
                             <p className="mt-1 text-xs text-muted-foreground">
-                              {memberName(item.payerId)} · {item.date.slice(5)}
-                              {item.payerId === currentMemberId && " · 本人"}
+                              {memberName(members, item.enteredById)} · {item.date.slice(5)}
+                              {item.enteredById === currentMemberId && " · 本人"}
                             </p>
                           </TableCell>
                           <TableCell className="text-right">
@@ -182,7 +183,7 @@ export function AdminPage() {
                               variant="ghost"
                               size="sm"
                               aria-pressed={selected?.id === item.id}
-                              aria-label={`查看${item.title}`}
+                              aria-label={`查看${item.title || "未填写说明"}`}
                               onClick={() => setSelectedId(item.id)}
                             >
                               查看
@@ -206,9 +207,9 @@ export function AdminPage() {
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-2">
-                        <MemberAvatar id={item.payerId} />
+                        <MemberAvatar member={members.find((member) => member.id === item.enteredById)} />
                         <span className="min-w-0 break-words">
-                          {item.title}
+                          {item.title || "未填写说明"}
                         </span>
                       </span>
                       <MoneyText cents={item.amount} />
@@ -239,7 +240,15 @@ export function AdminPage() {
           </section>
           <div className="min-w-0">
             {selected ? (
-              <ReviewDetail key={selected.id} transaction={selected} />
+              <ReviewDetail
+                key={selected.id}
+                transaction={selected}
+                members={members}
+                currentMemberId={currentMemberId}
+                onReview={(approved, note) =>
+                  dispatch({ type: "review", id: selected.id, approved, note })
+                }
+              />
             ) : (
               <EmptyState
                 title="暂无审核详情"

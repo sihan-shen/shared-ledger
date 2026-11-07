@@ -1,10 +1,6 @@
 import { createContext, useContext, useReducer, type ReactNode } from "react";
-import {
-  createDemoState,
-  currentMemberId,
-  type LedgerState,
-  type Transaction,
-} from "@/data/demo";
+import { createDemoState, currentMemberId } from "@/data/demo";
+import type { LedgerState, Transaction } from "@/domain/ledger";
 
 type Action =
   | { type: "add"; transaction: Transaction }
@@ -57,7 +53,7 @@ function reducer(state: LedgerState, action: Action): LedgerState {
       if (
         !transaction ||
         transaction.status !== "pending" ||
-        transaction.payerId === currentMemberId
+        transaction.enteredById === currentMemberId
       )
         return state;
       if (!action.approved && !action.note.trim()) return state;

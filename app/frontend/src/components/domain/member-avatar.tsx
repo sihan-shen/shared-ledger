@@ -1,29 +1,23 @@
-import { members, memberName } from "@/data/demo";
+import type { MemberSummary } from "@/domain/ledger";
 import { cn } from "@/lib/utils";
 
-const colors: Record<string, string> = {
-  a: "bg-accent text-accent-foreground",
-  b: "bg-info-soft text-info",
-  c: "bg-pending-soft text-pending",
-  d: "bg-muted text-muted-foreground",
-};
 export function MemberAvatar({
-  id,
+  member,
   className,
 }: {
-  id: string;
+  member?: Pick<MemberSummary, "name" | "initial">;
   className?: string;
 }) {
   return (
     <span
-      aria-label={memberName(id)}
+      aria-label={member?.name ?? "未知成员"}
       className={cn(
         "inline-flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold",
-        colors[id],
+        "bg-accent text-accent-foreground",
         className,
       )}
     >
-      {members.find((member) => member.id === id)?.initial ?? "?"}
+      {member?.initial ?? "?"}
     </span>
   );
 }

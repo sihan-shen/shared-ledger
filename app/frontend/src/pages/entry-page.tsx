@@ -14,10 +14,10 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { AllocationList } from "@/components/domain/allocation-list";
-import { MemberAvatar } from "@/components/domain/member-avatar";
 import { MoneyText } from "@/components/domain/money-text";
 import { MobileShell } from "@/layouts/app-shell";
-import { currentMemberId, members, today } from "@/data/demo";
+import { currentMemberId, members } from "@/data/demo";
+import { beijingToday, isValidOccurredOn } from "@/lib/dates";
 import { parseMoney, splitEqually } from "@/lib/money";
 import { useLedger } from "@/state/ledger";
 
@@ -27,7 +27,8 @@ export function EntryPage() {
   const [amount, setAmount] = useState("120.00");
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState("餐饮");
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(beijingToday);
+  const [payerId, setPayerId] = useState<string>(currentMemberId);
   const [selected, setSelected] = useState<string[]>(["a", "b", "c"]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const cents = parseMoney(amount);
@@ -42,10 +43,10 @@ export function EntryPage() {
     event.preventDefault();
     const nextErrors: Record<string, string> = {};
     if (cents === null)
-      nextErrors.amount = "请输入大于 0 的金额，最多 7 位整数和 2 位小数。";
-    if (!title.trim()) nextErrors.title = "请填写账目说明。";
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date))
-      nextErrors.date = "请选择有效的发生日期。";
+      nextErrors.amount = "金额须为0.01至99,999.99元，最多两位小数。";
+    if ([...title].length > 200) nextErrors.title = "说明最多200字，可留空。";
+    if (!isValidOccurredOn(date))
+      nextErrors.date = "请选择有效且不晚于北京时间今天的发生日期。";
     if (!selected.length) nextErrors.members = "请至少选择一位分摊成员。";
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length || cents === null) {
@@ -61,7 +62,8 @@ export function EntryPage() {
         title: title.trim(),
         category,
         amount: cents,
-        payerId: currentMemberId,
+        payerId,
+        enteredById: currentMemberId,
         date,
         allocations,
         status: "pending",
@@ -128,6 +130,7 @@ export function EntryPage() {
                 <Input
                   id="date"
                   type="date"
+                  max={beijingToday()}
                   value={date}
                   onChange={(event) => setDate(event.target.value)}
                   aria-invalid={!!errors.date}
@@ -152,29 +155,32 @@ export function EntryPage() {
               </div>
               <div className="field-stack sm:col-span-2">
                 <Label htmlFor="title">
-                  账目说明 <span className="text-destructive">*</span>
+                  账目说明（选填）
                 </Label>
                 <Textarea
                   id="title"
                   value={title}
-                  maxLength={120}
                   onChange={(event) => setTitle(event.target.value)}
                   placeholder="例如：周末聚餐、公共日用品采购"
                   aria-invalid={!!errors.title}
                   aria-describedby={errors.title ? "title-error" : "title-hint"}
                 />
                 <p id="title-hint" className="text-xs text-muted-foreground">
-                  {title.length}/120 字
+                  {[...title].length}/200 字，可留空
                 </p>
                 {error("title")}
               </div>
             </div>
             <div className="mt-5 flex items-center justify-between gap-3 rounded-md bg-muted p-3">
-              <span className="text-sm text-muted-foreground">垫付人</span>
-              <div className="flex items-center gap-2">
-                <MemberAvatar id="a" className="size-7" />
-                <span className="text-sm">成员A（我）</span>
-              </div>
+              <Label htmlFor="payer">垫付人</Label>
+              <Select value={payerId} onValueChange={setPayerId}>
+                <SelectTrigger id="payer" className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {members.map((member) => (
+                    <SelectItem key={member.id} value={member.id}>{member.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           </section>
           <section className="soft-panel">
@@ -219,7 +225,7 @@ export function EntryPage() {
               </span>
             </div>
             {allocations.length > 0 && (
-              <AllocationList allocations={allocations} />
+              <AllocationList members={members} currentMemberId={currentMemberId} allocations={allocations} />
             )}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm">
               <span className="text-muted-foreground">分摊合计</span>

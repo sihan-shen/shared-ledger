@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { ConfirmAction } from "@/components/domain/confirm-action";
 import { MemberAvatar } from "@/components/domain/member-avatar";
+import { members, currentMemberId } from "@/data/demo";
 import { useLedger } from "@/state/ledger";
 import { cn } from "@/lib/utils";
 
@@ -136,7 +137,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Navigation />
         <div className="mt-auto border-t pt-5">
           <div className="flex items-center gap-3">
-            <MemberAvatar id="a" />
+            <MemberAvatar member={members.find((member) => member.id === currentMemberId)} />
             <div>
               <p className="text-sm font-medium">成员A</p>
               <p className="text-xs text-muted-foreground">

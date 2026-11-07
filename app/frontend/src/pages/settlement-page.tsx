@@ -14,7 +14,8 @@ import { MoneyText } from "@/components/domain/money-text";
 import { StatusBadge } from "@/components/domain/status-badge";
 import { EmptyState } from "@/components/domain/empty-state";
 import { MobileShell } from "@/layouts/app-shell";
-import { members, memberName, currentMemberId } from "@/data/demo";
+import { members, currentMemberId } from "@/data/demo";
+import { memberName } from "@/domain/ledger";
 import { useLedger } from "@/state/ledger";
 
 export function SettlementPage() {
@@ -94,7 +95,7 @@ export function SettlementPage() {
                 className="flex items-center justify-between gap-3 py-4"
               >
                 <div className="flex items-center gap-3">
-                  <MemberAvatar id={member.id} />
+                  <MemberAvatar member={members.find((member) => member.id === member.id)} />
                   <div>
                     <p className="font-medium">
                       {member.name}
@@ -151,12 +152,12 @@ export function SettlementPage() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <span>{memberName(item.from)}</span>
+                      <span>{memberName(members, item.from)}</span>
                       <ArrowRight
                         aria-label="还款给"
                         className="size-4 text-muted-foreground"
                       />
-                      <span>{memberName(item.to)}</span>
+                      <span>{memberName(members, item.to)}</span>
                     </div>
                     <MoneyText cents={item.amount} className="text-2xl" />
                   </div>
@@ -170,7 +171,7 @@ export function SettlementPage() {
                   {item.status === "pending" && item.to === currentMemberId && (
                     <ConfirmAction
                       title="确认已实际收到这笔还款？"
-                      description={`${memberName(item.from)}向你还款。请核对线下到账情况，确认后更新双方余额。`}
+                      description={`${memberName(members, item.from)}向你还款。请核对线下到账情况，确认后更新双方余额。`}
                       confirmLabel="确认已收款"
                       onConfirm={() =>
                         dispatch({ type: "confirm", id: item.id })

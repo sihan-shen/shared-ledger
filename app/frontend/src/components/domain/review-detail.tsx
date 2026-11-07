@@ -14,14 +14,22 @@ import { AllocationList } from "./allocation-list";
 import { MoneyText } from "./money-text";
 import { StatusBadge } from "./status-badge";
 import { ConfirmAction } from "./confirm-action";
-import { currentMemberId, memberName, type Transaction } from "@/data/demo";
-import { useLedger } from "@/state/ledger";
+import { memberName, type MemberSummary, type Transaction } from "@/domain/ledger";
 
-export function ReviewDetail({ transaction }: { transaction: Transaction }) {
-  const { dispatch } = useLedger();
+export function ReviewDetail({
+  transaction,
+  members,
+  currentMemberId,
+  onReview,
+}: {
+  transaction: Transaction;
+  members: readonly MemberSummary[];
+  currentMemberId: string;
+  onReview: (approved: boolean, note: string) => void;
+}) {
   const [note, setNote] = useState("");
   const [error, setError] = useState(false);
-  const isOwn = transaction.payerId === currentMemberId;
+  const isOwn = transaction.enteredById === currentMemberId;
   const canReview = !isOwn && transaction.status === "pending";
   return (
     <section className="soft-panel" aria-label="审核详情">
@@ -29,7 +37,7 @@ export function ReviewDetail({ transaction }: { transaction: Transaction }) {
         <h2 className="section-title">账目详情</h2>
         <StatusBadge status={transaction.status} />
       </div>
-      <p className="text-lg font-semibold">{transaction.title}</p>
+      <p className="text-lg font-semibold">{transaction.title || "未填写说明"}</p>
       <MoneyText
         cents={transaction.amount}
         className="mt-3 block text-3xl font-semibold tracking-tight"
@@ -38,7 +46,8 @@ export function ReviewDetail({ transaction }: { transaction: Transaction }) {
         {[
           ["支出分类", transaction.category],
           ["发生日期", transaction.date],
-          ["录入 / 垫付人", memberName(transaction.payerId)],
+          ["录入人", memberName(members, transaction.enteredById)],
+          ["垫付人", memberName(members, transaction.payerId)],
           ["审核版本", "v1 · 当前提交"],
         ].map(([label, value]) => (
           <div key={label}>
@@ -50,7 +59,11 @@ export function ReviewDetail({ transaction }: { transaction: Transaction }) {
       <h3 className="mb-3 text-sm font-semibold">
         分摊明细 · {transaction.allocations.length} 人均摊
       </h3>
-      <AllocationList allocations={transaction.allocations} />
+      <AllocationList
+        allocations={transaction.allocations}
+        members={members}
+        currentMemberId={currentMemberId}
+      />
       <div className="mt-5 flex items-start gap-3 rounded-md bg-accent p-4 text-sm text-accent-foreground">
         {isOwn ? (
           <ShieldX aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
@@ -115,12 +128,7 @@ export function ReviewDetail({ transaction }: { transaction: Transaction }) {
                   document.getElementById("review-note")?.focus();
                   return;
                 }
-                dispatch({
-                  type: "review",
-                  id: transaction.id,
-                  approved: false,
-                  note,
-                });
+                onReview(false, note);
               }}
             >
               驳回
@@ -130,12 +138,7 @@ export function ReviewDetail({ transaction }: { transaction: Transaction }) {
               description={`将“${transaction.title}”计入正式预算和成员余额。请确认金额及分摊无误。`}
               confirmLabel="确认通过"
               onConfirm={() =>
-                dispatch({
-                  type: "review",
-                  id: transaction.id,
-                  approved: true,
-                  note,
-                })
+                onReview(true, note)
               }
               trigger={
                 <Button disabled={!canReview}>

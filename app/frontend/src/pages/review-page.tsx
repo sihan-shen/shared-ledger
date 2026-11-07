@@ -6,19 +6,20 @@ import { EmptyState } from "@/components/domain/empty-state";
 import { MoneyText } from "@/components/domain/money-text";
 import { MemberAvatar } from "@/components/domain/member-avatar";
 import { MobileShell } from "@/layouts/app-shell";
-import { currentMemberId, memberName } from "@/data/demo";
+import { currentMemberId, members } from "@/data/demo";
+import { memberName } from "@/domain/ledger";
 import { cn } from "@/lib/utils";
 import { useLedger } from "@/state/ledger";
 
 export function ReviewPage() {
-  const { state } = useLedger();
+  const { state, dispatch } = useLedger();
   const [selectedId, setSelectedId] = useState("");
   const pending = state.transactions.filter(
     (item) => item.status === "pending",
   );
   const selected =
     pending.find((item) => item.id === selectedId) ??
-    pending.find((item) => item.payerId !== currentMemberId) ??
+    pending.find((item) => item.enteredById !== currentMemberId) ??
     pending[0];
   return (
     <MobileShell>
@@ -34,7 +35,7 @@ export function ReviewPage() {
         </div>
         <p className="-mt-3 text-sm text-muted-foreground">
           共 {pending.length} 笔待审核，其中{" "}
-          {pending.filter((item) => item.payerId !== currentMemberId).length}{" "}
+          {pending.filter((item) => item.enteredById !== currentMemberId).length}{" "}
           笔可由你处理。
         </p>
         {pending.length > 0 ? (
@@ -53,14 +54,14 @@ export function ReviewPage() {
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-3">
-                    <MemberAvatar id={item.payerId} />
+                    <MemberAvatar member={members.find((member) => member.id === item.enteredById)} />
                     <span className="min-w-0">
                       <span className="block break-words font-medium">
-                        {item.title}
+                        {item.title || "未填写说明"}
                       </span>
                       <span className="mt-1 block text-xs font-normal text-muted-foreground">
-                        {memberName(item.payerId)}录入
-                        {item.payerId === currentMemberId
+                        {memberName(members, item.enteredById)}录入
+                        {item.enteredById === currentMemberId
                           ? " · 本人不可审核"
                           : " · 可审核"}
                       </span>
@@ -71,7 +72,15 @@ export function ReviewPage() {
               ))}
             </section>
             {selected && (
-              <ReviewDetail key={selected.id} transaction={selected} />
+              <ReviewDetail
+                key={selected.id}
+                transaction={selected}
+                members={members}
+                currentMemberId={currentMemberId}
+                onReview={(approved, note) =>
+                  dispatch({ type: "review", id: selected.id, approved, note })
+                }
+              />
             )}
           </>
         ) : (

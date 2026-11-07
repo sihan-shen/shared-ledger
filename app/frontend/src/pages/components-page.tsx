@@ -46,6 +46,7 @@ import { EmptyState } from "@/components/domain/empty-state";
 import { MetricCard } from "@/components/domain/metric-card";
 import { TransactionRow } from "@/components/domain/transaction-row";
 import { AdminShell } from "@/layouts/app-shell";
+import { members, currentMemberId } from "@/data/demo";
 import { useLedger } from "@/state/ledger";
 
 function ComponentSection({
@@ -346,6 +347,8 @@ export function ComponentsPage() {
                 description="录入、审核和展示页共用同一组件与成员表达。"
               >
                 <AllocationList
+                  members={members}
+                  currentMemberId={currentMemberId}
                   allocations={[
                     { memberId: "a", cents: 4000 },
                     { memberId: "b", cents: 4000 },
@@ -360,7 +363,7 @@ export function ComponentsPage() {
               >
                 <div className="mb-6 flex gap-3">
                   {["a", "b", "c", "d"].map((id) => (
-                    <MemberAvatar key={id} id={id} />
+                    <MemberAvatar key={id} member={members.find((member) => member.id === id)} />
                   ))}
                 </div>
                 <MetricCard
@@ -381,6 +384,7 @@ export function ComponentsPage() {
                   <TransactionRow
                     key={transaction.id}
                     transaction={transaction}
+                    members={members}
                   />
                 ))}
               </div>

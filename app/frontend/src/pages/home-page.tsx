@@ -18,7 +18,7 @@ import { MemberAvatar } from "@/components/domain/member-avatar";
 import { TransactionRow } from "@/components/domain/transaction-row";
 import { EmptyState } from "@/components/domain/empty-state";
 import { MobileShell } from "@/layouts/app-shell";
-import { currentMemberId } from "@/data/demo";
+import { currentMemberId, members } from "@/data/demo";
 import { useLedger } from "@/state/ledger";
 
 export function HomePage() {
@@ -27,7 +27,7 @@ export function HomePage() {
   const pending = state.transactions.filter(
     (item) => item.status === "pending",
   );
-  const reviewable = pending.filter((item) => item.payerId !== currentMemberId);
+  const reviewable = pending.filter((item) => item.enteredById !== currentMemberId);
   const repayments = state.repayments.filter(
     (item) => item.status === "pending" && item.to === currentMemberId,
   );
@@ -189,6 +189,7 @@ export function HomePage() {
                 <TransactionRow
                   key={transaction.id}
                   transaction={transaction}
+                  members={members}
                 />
               ))}
             </div>
@@ -205,7 +206,7 @@ export function HomePage() {
             {["a", "b", "c", "d"].map((id) => (
               <MemberAvatar
                 key={id}
-                id={id}
+                member={members.find((member) => member.id === id)}
                 className="border-2 border-background"
               />
             ))}

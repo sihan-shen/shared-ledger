@@ -1,3 +1,5 @@
+import type { LedgerState } from "@/domain/ledger";
+
 export const today = "2026-10-29";
 export const currentMemberId = "a";
 export const members = [
@@ -6,37 +8,6 @@ export const members = [
   { id: "c", name: "成员C", initial: "C", role: "审核员" },
   { id: "d", name: "成员D", initial: "D", role: "账本成员" },
 ] as const;
-
-export type TransactionStatus = "pending" | "approved" | "rejected";
-export interface Allocation {
-  memberId: string;
-  cents: number;
-}
-export interface Transaction {
-  id: string;
-  title: string;
-  category: string;
-  amount: number;
-  payerId: string;
-  date: string;
-  allocations: Allocation[];
-  status: TransactionStatus;
-  reviewNote?: string;
-}
-export interface Repayment {
-  id: string;
-  from: string;
-  to: string;
-  amount: number;
-  status: "pending" | "confirmed" | "revoked";
-}
-export interface LedgerState {
-  transactions: Transaction[];
-  repayments: Repayment[];
-  balances: Record<string, number>;
-  budgetUsed: number;
-  notice: string | null;
-}
 
 export function createDemoState(): LedgerState {
   return {
@@ -53,6 +24,7 @@ export function createDemoState(): LedgerState {
         category: "餐饮",
         amount: 12000,
         payerId: "b",
+        enteredById: "b",
         date: today,
         status: "pending",
         allocations: [
@@ -67,6 +39,7 @@ export function createDemoState(): LedgerState {
         category: "日用品",
         amount: 6800,
         payerId: "a",
+        enteredById: "b",
         date: today,
         status: "pending",
         allocations: members.map((member) => ({
@@ -80,6 +53,7 @@ export function createDemoState(): LedgerState {
         category: "交通",
         amount: 9600,
         payerId: "c",
+        enteredById: "c",
         date: "2026-10-28",
         status: "pending",
         allocations: [
@@ -94,6 +68,7 @@ export function createDemoState(): LedgerState {
         category: "日用品",
         amount: 8600,
         payerId: "a",
+        enteredById: "a",
         date: "2026-10-28",
         status: "approved",
         allocations: members.map((member) => ({
@@ -107,6 +82,7 @@ export function createDemoState(): LedgerState {
         category: "餐饮",
         amount: 3600,
         payerId: "b",
+        enteredById: "b",
         date: "2026-10-28",
         status: "approved",
         allocations: [
@@ -121,6 +97,7 @@ export function createDemoState(): LedgerState {
         category: "交通",
         amount: 2400,
         payerId: "c",
+        enteredById: "c",
         date: "2026-10-27",
         status: "approved",
         allocations: [
@@ -131,8 +108,4 @@ export function createDemoState(): LedgerState {
       },
     ],
   };
-}
-
-export function memberName(id: string) {
-  return members.find((member) => member.id === id)?.name ?? "未知成员";
 }
