@@ -64,6 +64,11 @@ export interface TransactionInfo {
   id: string;
   transaction_id: string;
   version_no: number;
+  created_by_membership_id: string;
+  current_version_id: string | null;
+  pending_change_request_id: string | null;
+  can_request_correction: boolean;
+  transaction_created_at: string | null;
   entered_by_membership_id: string;
   type: "EXPENSE" | "INCOME";
   amount_cents: number;
@@ -71,7 +76,7 @@ export interface TransactionInfo {
   category_id: string;
   cash_actor_membership_id: string;
   note: string;
-  status: "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN" | "VOID";
+  status: "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN" | "VOID" | "SUPERSEDED";
   voided_from_status: "DRAFT" | "REJECTED" | "WITHDRAWN" | null;
   voided_by_membership_id: string | null;
   voided_at: string | null;
@@ -98,6 +103,21 @@ export interface TransactionCommand {
   expected_revision?: number;
   reason?: string;
 }
+export interface ChangeInfo {
+  id: string; transaction_id: string; base_version_id: string; applicant_id: string;
+  proposed: TransactionInput; reason: string; created_at: string; attempt_no: number;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN"; row_revision: number;
+  removed_left_relations: { membership_id: string; role: "CASH" | "SHARE" }[];
+  handled_by: string | null; handled_at: string | null; decision_reason: string | null;
+  result_version_id: string | null; base_version: TransactionInfo; current_version_id: string;
+  can_edit: boolean; can_withdraw: boolean; can_approve: boolean; can_reject: boolean;
+}
+export interface ChangeCommand {
+  key: string; action: "CREATE" | "EDIT" | "APPROVE" | "REJECT" | "WITHDRAW";
+  transaction_id?: string; request_id?: string; base_version_id?: string;
+  expected_revision: number; data?: TransactionInput; reason?: string;
+}
+
 export interface LedgerFigures {
   scope: "LEDGER_PERIOD";
   expense_cents: number;
@@ -234,6 +254,22 @@ export class LedgerApi {
       { payee_id: command.payee_id, amount_cents: command.amount_cents }, headers);
     return this.request<RepaymentInfo>(`${root}/${encodeURIComponent(command.repayment_id ?? "")}/${command.action.toLowerCase()}`,
       { expected_revision: command.expected_revision, ...(command.reason === undefined ? {} : { reason: command.reason }) }, headers);
+  }
+  versionHistory(ledgerId: string, versionId: string) {
+    return this.request<{items: TransactionInfo[]}>(`/ledgers/${encodeURIComponent(ledgerId)}/transactions/${encodeURIComponent(versionId)}/versions`);
+  }
+  change(ledgerId: string, requestId: string) { return this.request<ChangeInfo>(`/ledgers/${encodeURIComponent(ledgerId)}/change-requests/${encodeURIComponent(requestId)}`); }
+  changes(ledgerId: string, view: string, offset = 0, transactionId?: string) {
+    return this.request<{items: ChangeInfo[]; next_offset: number | null}>(`/ledgers/${encodeURIComponent(ledgerId)}/change-requests?view=${encodeURIComponent(view)}&offset=${offset}${transactionId ? `&transaction_id=${encodeURIComponent(transactionId)}` : ""}`);
+  }
+  writeChange(ledgerId: string, command: ChangeCommand) {
+    const root = `/ledgers/${encodeURIComponent(ledgerId)}`;
+    const target = `${root}/change-requests/${encodeURIComponent(command.request_id ?? "")}`;
+    const headers = {"Idempotency-Key": command.key};
+    if (command.action === "CREATE") return this.request<ChangeInfo>(`${root}/transactions/${encodeURIComponent(command.transaction_id ?? "")}/change-requests`,
+      {base_version_id:command.base_version_id,expected_revision:command.expected_revision,proposed:command.data,reason:command.reason},headers);
+    if (command.action === "EDIT") return this.request<ChangeInfo>(target,{expected_revision:command.expected_revision,proposed:command.data,reason:command.reason},headers,"PATCH");
+    return this.request<ChangeInfo>(`${target}/${command.action.toLowerCase()}`,{expected_revision:command.expected_revision,...(command.reason === undefined ? {} : {reason:command.reason})},headers);
   }
   writeTransaction(ledgerId: string, command: TransactionCommand) {
     const root = `/ledgers/${encodeURIComponent(ledgerId)}/transactions`;

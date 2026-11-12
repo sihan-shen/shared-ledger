@@ -7,6 +7,7 @@ import { LedgerCreatePage, LedgerDetailPage, LedgerListPage } from "@/pages/ledg
 import { JoinPage, MembersPage } from "@/pages/member-pages";
 import { SettlementPage } from "@/pages/connected-settlement-page";
 import { TransactionEntryPage, TransactionDetailPage, TransactionListPage } from "@/pages/transaction-pages";
+import { ChangeDetailPage, ChangeEntryPage, ChangeListPage, VersionHistoryPage } from "@/pages/change-pages";
 import { SessionProvider, useSession } from "@/state/session";
 
 const PrototypeApp = lazy(() => import("@/pages/prototype-app"));
@@ -56,6 +57,12 @@ function ConnectedApp() {
             <Route path="/ledgers/:ledgerId/members" element={<Protected><MembersPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/settlement" element={<Protected><SettlementPage /></Protected>} />
             <Route path="/join/:invitationToken" element={<Protected><JoinPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/changes" element={<Protected><ChangeListPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/changes/:requestId" element={<Protected><ChangeDetailPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/changes/:requestId/edit" element={<Protected><ChangeEntryPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/changes/:requestId/resubmit" element={<Protected><ChangeEntryPage resubmit /></Protected>} />
+            <Route path="/ledgers/:ledgerId/transactions/:versionId/correction" element={<Protected><ChangeEntryPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/transactions/:versionId/versions" element={<Protected><VersionHistoryPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions" element={<Protected><TransactionListPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions/new/income" element={<Protected><TransactionEntryPage type="INCOME" /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions/new" element={<Protected><TransactionEntryPage /></Protected>} />

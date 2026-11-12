@@ -12,7 +12,7 @@ import { formatMoney } from "@/lib/money";
 import { useSession } from "@/state/session";
 import { useTransactionCommand } from "@/state/transaction-command";
 
-const statuses: Record<TransactionInfo["status"], string> = { DRAFT: "草稿", PENDING: "待审核", APPROVED: "已审核", REJECTED: "已驳回", WITHDRAWN: "已撤回", VOID: "已作废" };
+const statuses: Record<TransactionInfo["status"], string> = { DRAFT: "草稿", PENDING: "待审核", APPROVED: "已审核", REJECTED: "已驳回", WITHDRAWN: "已撤回", VOID: "已作废", SUPERSEDED: "已被更正替代" };
 const nameOf = (members: MemberInfo[], id: string | null) => members.find(m => m.id === id)?.display_name ?? "历史成员";
 type Context = { ledger: LedgerInfo; members: MemberInfo[]; categories: CategoryInfo[] };
 
@@ -52,12 +52,13 @@ export function TransactionListPage() {
       {data?.ledger.status === "ACTIVE" && <div className="flex flex-wrap gap-3"><Button asChild><Link to={`/ledgers/${ledgerId}/transactions/new`}>记一笔支出</Link></Button><Button asChild variant="outline"><Link to={`/ledgers/${ledgerId}/transactions/new/income`}>记一笔收入</Link></Button></div>}</div>
     <div className="flex flex-wrap items-center gap-3"><Label htmlFor="transaction-view">记录范围</Label>
       <select id="transaction-view" className="h-10 rounded-md border bg-background px-3 text-sm" value={view} onChange={e => {setView(e.target.value);setOffset(0);}}>
-        <option value="approved">已审核生效</option><option value="mine">我录入的</option><option value="pending">待我审核</option><option value="all">全部可见记录</option>
+        <option value="approved">已审核生效</option><option value="mine">我创建的收支</option><option value="pending">待我审核</option><option value="all">全部可见记录</option>
       </select><Button variant="outline" onClick={() => setRevision(n => n+1)}>刷新记录</Button></div>
     {error && <p role="alert" className="text-destructive">{error}</p>}
     {!data ? !error && <p role="status">正在读取记录…</p> : <>
       <section className="grid gap-4 rounded-md border bg-card p-5">
         <h2 className="section-title">{data.ledger.name} · 正式金额</h2>
+        <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">更正申请与审核 →</Link>
         <Link to={`/ledgers/${ledgerId}/settlement`} className="text-sm text-primary underline">余额与还款 →</Link>
         <p className="text-xs text-muted-foreground">整个账本，仅计当前生效的已审核记录；不随下方记录范围变化。净余额包含已确认还款；待确认还款不改变余额。</p>
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">{[["总支出",data.figures.expense_cents],["总收入",data.figures.income_cents],[`${data.figures.month} 支出`,data.figures.month_expense_cents]].map(([label,value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-2 text-lg font-semibold">{formatMoney(Number(value))}</dd></div>)}</dl>
@@ -122,6 +123,7 @@ export function TransactionDetailPage() {
   return <div className="page-stack">
     <Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline underline-offset-4">← 收支与审核</Link>
     <h1 className="page-title">收支详情</h1>
+    {version && <p className="text-sm text-muted-foreground">第 {version.version_no} 版</p>}
     <PendingWriteStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {localError && <p role="alert" className="text-sm text-destructive">{localError}</p>}
@@ -132,6 +134,7 @@ export function TransactionDetailPage() {
         <div className="flex flex-wrap justify-between gap-3"><h2 className="text-2xl font-semibold">{formatMoney(version.amount_cents)} · {version.type === "INCOME" ? "收入" : "支出"}</h2><Badge variant="outline">{statuses[version.status]}</Badge></div>
         <p className="whitespace-pre-wrap break-words">{version.note || "未填写说明"}</p>
         <dl className="grid gap-3 text-sm"><div><dt className="text-muted-foreground">发生日期／分类</dt><dd>{version.occurred_on} · {data.categories.find(c => c.id===version.category_id)?.name ?? "未记录名称"}</dd></div>
+          <div><dt className="text-muted-foreground">原收支创建者</dt><dd>{nameOf(data.members,version.created_by_membership_id)}</dd></div>
           <div><dt className="text-muted-foreground">录入人／实际{version.type === "INCOME" ? "收款人" : "付款人"}</dt><dd>{nameOf(data.members,version.entered_by_membership_id)}／{nameOf(data.members,version.cash_actor_membership_id)}</dd></div>
           <div><dt className="text-muted-foreground">录入时间（北京时间）</dt><dd>{version.created_at ? new Date(version.created_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"}) : "未记录"}</dd></div>
           {version.reviewed_by_membership_id && <div><dt className="text-muted-foreground">审核人</dt><dd>{nameOf(data.members,version.reviewed_by_membership_id)}</dd></div>}
@@ -142,8 +145,15 @@ export function TransactionDetailPage() {
           {version.voided_at && <div><dt className="text-muted-foreground">作废时间（北京时间）</dt><dd>{new Date(version.voided_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})}</dd></div>}
         </dl>
         <div className="grid gap-3 border-t pt-4"><h3 className="font-medium">{version.type === "EXPENSE" ? "承担明细" : "受益明细"}</h3>{version.allocations.map(share => <div key={share.membership_id} className="flex justify-between gap-3 text-sm"><span>{nameOf(data.members,share.membership_id)}</span><span>{formatMoney(share.amount_cents)}</span></div>)}</div>
-        <p className="text-sm text-muted-foreground">{version.status === "VOID" ? "已作废，不计入正式统计或余额，原记录和分配保留。" : version.effective ? "当前生效版本，已计入正式金额。" : "尚未生效，不计入正式统计或余额。"}</p>
+        <p className="text-sm text-muted-foreground">{version.status === "SUPERSEDED" ? "此历史版本已被更正替代，不重复计入正式金额。" : version.status === "VOID" ? "已作废，不计入正式统计或余额，原记录和分配保留。" : version.effective ? "当前生效版本，已计入正式金额。" : "尚未生效，不计入正式统计或余额。"}</p>
       </section>
+      <div className="flex flex-wrap gap-4 text-sm text-primary underline">
+        <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/versions`}>版本历史</Link>
+        <Link to={`/ledgers/${ledgerId}/changes?transaction=${version.transaction_id}`}>更正申请记录</Link>
+        {version.current_version_id && version.current_version_id !== version.id && <Link to={`/ledgers/${ledgerId}/transactions/${version.current_version_id}`}>查看当前生效版本</Link>}
+        {version.pending_change_request_id && <Link to={`/ledgers/${ledgerId}/changes/${version.pending_change_request_id}`}>查看待处理更正</Link>}
+        {version.can_request_correction && <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/correction`}>发起更正申请</Link>}
+      </div>
       <section className="grid gap-4 rounded-md border bg-card p-6">
         <h2 className="section-title">处理记录</h2><p className="text-sm text-muted-foreground">录入人与审核人须为不同成员；管理员身份本身没有审核权。</p>
         <div className="flex flex-wrap gap-3">

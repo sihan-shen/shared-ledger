@@ -32,7 +32,7 @@ export function RepaymentCard({ item, disabled, nameOf, onAction }: {
     <p className="text-xs text-muted-foreground">登记：{time(item.created_at)}{item.handled_at && ` · 处理：${time(item.handled_at)}`}</p>
     {item.reason && <p className="whitespace-pre-wrap break-words text-sm">{item.cancellation_kind === "BALANCE_CHANGE" ? "自动撤销原因" : "处理原因"}：{item.reason}</p>}
     {item.trigger && <div className="grid gap-1 break-all text-xs text-muted-foreground">
-      <p>触发操作：{item.trigger.action === "APPROVE" ? "收支审核生效" : item.trigger.action === "CONFIRM_REPAYMENT" ? "确认还款" : item.trigger.action}</p>
+      <p>触发操作：{item.trigger.action === "APPROVE" ? "收支审核生效" : item.trigger.action === "CONFIRM_REPAYMENT" ? "确认还款" : item.trigger.action === "APPROVE_CHANGE" ? "收支更正生效" : item.trigger.action}</p>
       <p>操作编号：{item.trigger.operation_id}</p><p>触发时间：{time(item.trigger.created_at)}</p>
     </div>}
     {(item.can_confirm || item.can_cancel) && <div className="flex flex-wrap gap-3">
