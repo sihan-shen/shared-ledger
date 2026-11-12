@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.domain.transactions import TransactionContent, TransactionType
 
@@ -60,12 +60,17 @@ class Category:
     ledger_id: UUID
     type: TransactionType
     enabled: bool = True
+    name: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, UUID) or not isinstance(self.ledger_id, UUID):
             raise ValueError("分类和账本必须使用有效ID")
         if not isinstance(self.type, TransactionType) or type(self.enabled) is not bool:
             raise ValueError("分类类型或启用状态无效")
+        if self.name is not None and (
+            not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 100
+        ):
+            raise ValueError("分类名称须为1至100字")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,10 +81,18 @@ class Ledger:
     status: LedgerStatus
     memberships: tuple[Membership, ...]
     categories: tuple[Category, ...]
+    name: str | None = None
+    purpose: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, UUID) or not isinstance(self.status, LedgerStatus):
             raise ValueError("账本ID或状态无效")
+        if self.name is not None and (
+            not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 100
+        ):
+            raise ValueError("账本名称须为1至100字")
+        if not isinstance(self.purpose, str) or len(self.purpose) > 200:
+            raise ValueError("账本用途最多200字，可留空")
         members, categories = tuple(self.memberships), tuple(self.categories)
         if any(
             not isinstance(member, Membership) or member.ledger_id != self.id for member in members
@@ -95,11 +108,37 @@ class Ledger:
             [member.user_id for member in members],
             [member.join_seq for member in members],
             [category.id for category in categories],
+            [category.name for category in categories if category.name is not None],
         ):
             if len(set(values)) != len(values):
                 raise ValueError("账本内成员、账号、加入序号及分类分别不能重复")
         object.__setattr__(self, "memberships", members)
         object.__setattr__(self, "categories", categories)
+
+    @classmethod
+    def create(cls, creator_user_id: UUID, name: str, purpose: str = "") -> "Ledger":
+        if not isinstance(name, str) or not isinstance(purpose, str):
+            raise ValueError("名称和用途必须是文本")
+        ledger_id = uuid4()
+        creator = Membership(
+            uuid4(),
+            ledger_id,
+            creator_user_id,
+            1,
+            MembershipStatus.ACTIVE,
+            frozenset({MembershipRole.ADMIN}),
+        )
+        categories = tuple(
+            Category(uuid4(), ledger_id, TransactionType.EXPENSE, name=label)
+            for label in ("水电", "日用品", "餐饮", "其他")
+        )
+        return cls(
+            ledger_id, LedgerStatus.ACTIVE, (creator,), categories, name.strip(), purpose.strip()
+        )
+
+    @property
+    def currency(self) -> str:
+        return "CNY"
 
     def require_open(self) -> None:
         if self.status != LedgerStatus.ACTIVE:

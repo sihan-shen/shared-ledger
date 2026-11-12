@@ -27,7 +27,7 @@ class PostgresTransactions:
         self._dsn = dsn
 
     def initialize(self) -> None:
-        """Apply the two required schema versions in order, without rewriting old SQL."""
+        """Apply current schema versions in order, without rewriting old SQL."""
         with psycopg.connect(self._dsn) as connection:
             connection.execute("SELECT pg_advisory_xact_lock(427001)")
             connection.execute(
@@ -36,7 +36,7 @@ class PostgresTransactions:
             versions = connection.execute(
                 "SELECT version FROM ledger_schema ORDER BY version"
             ).fetchall()
-            scripts = ("001_initial.sql", "002_auth.sql")
+            scripts = ("001_initial.sql", "002_auth.sql", "003_ledger_opening.sql")
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
             ) > len(scripts):

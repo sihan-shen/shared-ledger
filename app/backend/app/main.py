@@ -8,11 +8,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
+from app.api.ledgers import router as ledger_router
 from app.application.auth import AuthenticationError, PasswordChangeRequired
 from app.storage.auth import PostgresAuth
+from app.storage.ledgers import PostgresLedgers
 
 
-def create_app(auth: PostgresAuth | None = None, *, origin: str | None = None) -> FastAPI:
+def create_app(
+    auth: PostgresAuth | None = None,
+    *,
+    ledgers: PostgresLedgers | None = None,
+    origin: str | None = None,
+) -> FastAPI:
     app = FastAPI(
         title="多人共享记账系统 API",
         version="0.1.0",
@@ -35,8 +42,12 @@ def create_app(auth: PostgresAuth | None = None, *, origin: str | None = None) -
         raise ValueError("APP_ORIGIN必须是完整的HTTP或HTTPS来源，不含路径或凭据")
     dsn = os.environ.get("DATABASE_URL")
     app.state.auth = auth if auth is not None else PostgresAuth(dsn) if dsn else None
+    app.state.ledgers = (
+        ledgers if ledgers is not None else PostgresLedgers(dsn, app.state.auth) if dsn else None
+    )
     app.state.app_origin = configured_origin
     app.include_router(auth_router)
+    app.include_router(ledger_router)
 
     @app.exception_handler(AuthenticationError)
     async def authentication_error(request: Request, error: AuthenticationError) -> JSONResponse:
@@ -69,9 +80,9 @@ def create_app(auth: PostgresAuth | None = None, *, origin: str | None = None) -
         )
 
     @app.middleware("http")
-    async def auth_cache_control(request: Request, call_next):
+    async def private_cache_control(request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/api/auth/"):
+        if request.url.path.startswith(("/api/auth/", "/api/ledgers")):
             response.headers["Cache-Control"] = "no-store"
         return response
 

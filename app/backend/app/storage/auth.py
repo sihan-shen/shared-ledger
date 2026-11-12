@@ -118,9 +118,20 @@ class PostgresAuth:
 
     def current_session(self, token: str, *, allow_restricted: bool = False) -> SessionPrincipal:
         with psycopg.connect(self._dsn) as connection:
-            user, principal = self._load_session(connection, token)
-            if user.must_change_password and not allow_restricted:
-                raise PasswordChangeRequired("请先修改临时密码")
+            return self.session_in(connection, token, allow_restricted=allow_restricted)
+
+    def session_in(
+        self,
+        connection: Connection,
+        token: str,
+        *,
+        allow_restricted: bool = False,
+        lock_user: bool = False,
+    ) -> SessionPrincipal:
+        """Resolve identity inside the caller's transaction, before taking ledger locks."""
+        user, principal = self._load_session(connection, token, lock_user=lock_user)
+        if user.must_change_password and not allow_restricted:
+            raise PasswordChangeRequired("请先修改临时密码")
         return principal
 
     def change_password(

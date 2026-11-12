@@ -66,7 +66,7 @@ class LedgerRepository:
 
     def load_locked(self, ledger_id: UUID) -> Ledger:
         with self.connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT id, status FROM ledgers WHERE id = %s FOR UPDATE", (ledger_id,))
+            cursor.execute("SELECT * FROM ledgers WHERE id = %s FOR UPDATE", (ledger_id,))
             row = cursor.fetchone()
             if row is None:
                 raise PermissionError("账本不存在或不可操作")
@@ -99,9 +99,17 @@ class LedgerRepository:
                 for member in members
             ),
             tuple(
-                Category(item["id"], ledger_id, TransactionType(item["type"]), item["enabled"])
+                Category(
+                    item["id"],
+                    ledger_id,
+                    TransactionType(item["type"]),
+                    item["enabled"],
+                    item["name"],
+                )
                 for item in categories
             ),
+            row["name"],
+            row["purpose"],
         )
 
 
