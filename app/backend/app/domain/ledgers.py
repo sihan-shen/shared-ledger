@@ -4,7 +4,12 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from app.domain.transactions import TransactionContent, TransactionType
+from app.domain.transactions import (
+    TransactionContent,
+    TransactionStatus,
+    TransactionType,
+    TransactionVersion,
+)
 
 
 class LedgerStatus(StrEnum):
@@ -164,6 +169,22 @@ class Ledger:
         if MembershipRole.ADMIN not in member.roles:
             raise PermissionError("仅本账本管理员允许此操作")
         return member
+
+    def can_view(self, actor: Membership, version: TransactionVersion) -> bool:
+        if (
+            actor.ledger_id != self.id
+            or actor.status != MembershipStatus.ACTIVE
+            or version.ledger_id != self.id
+        ):
+            return False
+        return (
+            version.status == TransactionStatus.APPROVED
+            or actor.id == version.entered_by_membership_id
+            or MembershipRole.ADMIN in actor.roles
+            or (
+                MembershipRole.REVIEWER in actor.roles and version.status != TransactionStatus.DRAFT
+            )
+        )
 
     def join(self, user_id: UUID) -> Membership:
         self.require_open()

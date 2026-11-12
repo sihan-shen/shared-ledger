@@ -158,12 +158,17 @@ class VersionRepository:
         if version.status != TransactionStatus.DRAFT or version.row_revision != 1:
             raise ValueError("只能新建初始草稿")
         self.connection.execute(
+            "INSERT INTO transactions (id,ledger_id,created_at) VALUES (%s,%s,clock_timestamp())",
+            (version.id, version.ledger_id),
+        )
+        self.connection.execute(
             "INSERT INTO transaction_versions "
             "(id, ledger_id, entered_by_membership_id, type, amount_cents, occurred_on, "
-            "category_id, cash_actor_membership_id, note, status, row_revision) VALUES "
+            "category_id, cash_actor_membership_id, note, status, row_revision, transaction_id) "
+            "VALUES "
             "(%(id)s, %(ledger_id)s, %(entered_by_membership_id)s, %(type)s, %(amount_cents)s, "
             "%(occurred_on)s, %(category_id)s, %(cash_actor_membership_id)s, %(note)s, "
-            "%(status)s, %(row_revision)s)",
+            "%(status)s, %(row_revision)s, %(id)s)",
             version_record(version),
         )
         self._write_allocations(version)
@@ -204,12 +209,14 @@ class VersionRepository:
         membership_id: UUID,
         action: str,
         before: dict | None,
-    ) -> None:
+    ) -> UUID:
+        operation_id = uuid4()
         self.connection.execute(
             "INSERT INTO audit_logs (id, ledger_id, actor_user_id, actor_membership_id, action, "
-            "object_version_id, before_json, after_json) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            "object_version_id, before_json, after_json, created_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp())",
             (
-                uuid4(),
+                operation_id,
                 version.ledger_id,
                 user_id,
                 membership_id,
@@ -219,3 +226,4 @@ class VersionRepository:
                 Jsonb(audit_snapshot(version)),
             ),
         )
+        return operation_id
