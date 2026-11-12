@@ -71,7 +71,10 @@ export interface TransactionInfo {
   category_id: string;
   cash_actor_membership_id: string;
   note: string;
-  status: "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN";
+  status: "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN" | "VOID";
+  voided_from_status: "DRAFT" | "REJECTED" | "WITHDRAWN" | null;
+  voided_by_membership_id: string | null;
+  voided_at: string | null;
   row_revision: number;
   reviewed_by_membership_id: string | null;
   reason: string | null;
@@ -84,8 +87,9 @@ export interface TransactionInfo {
   can_withdraw: boolean;
   can_approve: boolean;
   can_reject: boolean;
+  can_void: boolean;
 }
-export type TransactionAction = "CREATE_DRAFT" | "EDIT" | "SUBMIT" | "WITHDRAW" | "APPROVE" | "REJECT";
+export type TransactionAction = "CREATE_DRAFT" | "EDIT" | "SUBMIT" | "WITHDRAW" | "APPROVE" | "REJECT" | "VOID";
 export interface TransactionCommand {
   key: string;
   action: TransactionAction;

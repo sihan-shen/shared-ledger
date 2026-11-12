@@ -12,7 +12,7 @@ import { formatMoney } from "@/lib/money";
 import { useSession } from "@/state/session";
 import { useTransactionCommand } from "@/state/transaction-command";
 
-const statuses: Record<TransactionInfo["status"], string> = { DRAFT: "草稿", PENDING: "待审核", APPROVED: "已审核", REJECTED: "已驳回", WITHDRAWN: "已撤回" };
+const statuses: Record<TransactionInfo["status"], string> = { DRAFT: "草稿", PENDING: "待审核", APPROVED: "已审核", REJECTED: "已驳回", WITHDRAWN: "已撤回", VOID: "已作废" };
 const nameOf = (members: MemberInfo[], id: string | null) => members.find(m => m.id === id)?.display_name ?? "历史成员";
 type Context = { ledger: LedgerInfo; members: MemberInfo[]; categories: CategoryInfo[] };
 
@@ -112,11 +112,11 @@ export function TransactionDetailPage() {
   function act(action: TransactionAction) {
     if (!version || request.busy || request.pending) return;
     setLocalError("");setNotice("");
-    if ((action === "REJECT" || action === "WITHDRAW") && (!reason.trim() || Array.from(reason.trim()).length>200)) {
-      setLocalError("撤回或驳回须填写1～200字原因。");return;
+    if ((["REJECT", "WITHDRAW", "VOID"].includes(action)) && (!reason.trim() || Array.from(reason.trim()).length>200)) {
+      setLocalError("撤回、驳回或作废须填写1～200字原因。");return;
     }
     request.run({action,version_id:versionId,expected_revision:version.row_revision,
-      ...(["REJECT","WITHDRAW"].includes(action) ? {reason:reason.trim()} : {})});
+      ...(["REJECT","WITHDRAW","VOID"].includes(action) ? {reason:reason.trim()} : {})});
   }
   const disabled = request.busy || !!request.pending;
   return <div className="page-stack">
@@ -136,10 +136,13 @@ export function TransactionDetailPage() {
           <div><dt className="text-muted-foreground">录入时间（北京时间）</dt><dd>{version.created_at ? new Date(version.created_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"}) : "未记录"}</dd></div>
           {version.reviewed_by_membership_id && <div><dt className="text-muted-foreground">审核人</dt><dd>{nameOf(data.members,version.reviewed_by_membership_id)}</dd></div>}
           {version.reviewed_at && <div><dt className="text-muted-foreground">审核时间（北京时间）</dt><dd>{new Date(version.reviewed_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})}</dd></div>}
-          {version.reason && <div><dt className="text-muted-foreground">撤回／驳回原因</dt><dd className="whitespace-pre-wrap">{version.reason}</dd></div>}
+          {version.reason && <div><dt className="text-muted-foreground">{version.status === "VOID" ? "作废原因" : "撤回／驳回原因"}</dt><dd className="whitespace-pre-wrap">{version.reason}</dd></div>}
+          {version.voided_from_status && <div><dt className="text-muted-foreground">作废前状态</dt><dd>{statuses[version.voided_from_status]}</dd></div>}
+          {version.voided_by_membership_id && <div><dt className="text-muted-foreground">作废人</dt><dd>{nameOf(data.members,version.voided_by_membership_id)}</dd></div>}
+          {version.voided_at && <div><dt className="text-muted-foreground">作废时间（北京时间）</dt><dd>{new Date(version.voided_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})}</dd></div>}
         </dl>
         <div className="grid gap-3 border-t pt-4"><h3 className="font-medium">{version.type === "EXPENSE" ? "承担明细" : "受益明细"}</h3>{version.allocations.map(share => <div key={share.membership_id} className="flex justify-between gap-3 text-sm"><span>{nameOf(data.members,share.membership_id)}</span><span>{formatMoney(share.amount_cents)}</span></div>)}</div>
-        <p className="text-sm text-muted-foreground">{version.effective ? "当前生效版本，已计入正式金额。" : "尚未生效，不计入正式统计或余额。"}</p>
+        <p className="text-sm text-muted-foreground">{version.status === "VOID" ? "已作废，不计入正式统计或余额，原记录和分配保留。" : version.effective ? "当前生效版本，已计入正式金额。" : "尚未生效，不计入正式统计或余额。"}</p>
       </section>
       <section className="grid gap-4 rounded-md border bg-card p-6">
         <h2 className="section-title">处理记录</h2><p className="text-sm text-muted-foreground">录入人与审核人须为不同成员；管理员身份本身没有审核权。</p>
@@ -148,9 +151,11 @@ export function TransactionDetailPage() {
           {version.can_submit && <Button disabled={disabled} onClick={() => act("SUBMIT")}>提交审核</Button>}
           {version.can_approve && <ConfirmAction title={`通过这笔${version.type === "EXPENSE" ? "支出" : "收入"}？`} description="通过后计入正式金额和成员余额，当前记录不能再直接修改。" confirmLabel="确认通过审核" onConfirm={() => act("APPROVE")} trigger={<Button disabled={disabled}>通过审核</Button>} />}
         </div>
-        {(version.can_withdraw || version.can_reject) && <div className="grid gap-3"><Label htmlFor="transaction-reason">处理原因（撤回／驳回必填）</Label><Textarea id="transaction-reason" disabled={disabled} value={reason} onChange={e => setReason(e.target.value)} />
+        {(version.can_withdraw || version.can_reject || version.can_void) && <div className="grid gap-3"><Label htmlFor="transaction-reason">处理原因（必填，最多200字）</Label><Textarea id="transaction-reason" disabled={disabled} value={reason} onChange={e => setReason(e.target.value)} />
           <div className="flex gap-3">{version.can_withdraw && <Button variant="outline" disabled={disabled} onClick={() => act("WITHDRAW")}>填写原因并撤回</Button>}{version.can_reject && <Button variant="outline" disabled={disabled} onClick={() => act("REJECT")}>填写原因并驳回</Button>}</div>
+          {version.can_void && <ConfirmAction title="作废这笔未生效记录？" description="保留原内容、分配和作废原因。作废后不能编辑、恢复、提交或审核。" confirmLabel="确认作废" onConfirm={() => act("VOID")} trigger={<Button variant="outline" disabled={disabled || !reason.trim()}>作废记录</Button>} />}
         </div>}
+        {version.status === "VOID" && <p className="text-sm text-muted-foreground">本笔已作废，为终态；需要重新记录时请新建。</p>}
         {version.status === "APPROVED" && <p className="text-sm text-muted-foreground">本笔已审核，不能编辑、撤回或再次提交。</p>}
       </section>
     </>}
