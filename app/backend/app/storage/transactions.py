@@ -57,6 +57,7 @@ class PostgresTransactions:
                 "004_members.sql",
                 "005_first_approval.sql",
                 "006_repayments.sql",
+                "007_income_category.sql",
             )
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
@@ -250,7 +251,7 @@ class PostgresTransactions:
                 ),
             )
         return TransactionContent(
-            TransactionType.EXPENSE,
+            TransactionType(data.get("type", "EXPENSE")),
             date.fromisoformat(data["occurred_on"]),
             UUID(data["category_id"]),
             UUID(data["cash_actor_membership_id"]),
@@ -277,6 +278,10 @@ class PostgresTransactions:
                 **data,
                 "shares": sorted(data["shares"], key=lambda share: share["membership_id"]),
             }
+            # Existing expense receipts predate the optional type field. Keep their
+            # canonical command unchanged so an uncertain old write can still be retried.
+            if data.get("type", "EXPENSE") == "EXPENSE":
+                data.pop("type", None)
         reason = reason.strip() if reason is not None else None
         command = {
             "action": action,

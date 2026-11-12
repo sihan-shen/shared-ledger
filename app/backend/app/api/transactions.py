@@ -1,4 +1,4 @@
-"""First expense entry, independent review and effective figures."""
+"""Expense/income entry, independent review and effective figures."""
 
 from typing import Annotated, Literal
 from uuid import UUID
@@ -44,8 +44,9 @@ class ShareInput(BaseModel):
     amount_cents: int | None = Field(default=None, strict=True, ge=0)
 
 
-class ExpenseInput(BaseModel):
+class TransactionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    type: Literal["EXPENSE", "INCOME"] = "EXPENSE"
     amount_cents: int = Field(strict=True, ge=1, le=9_999_999)
     occurred_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     category_id: UUID
@@ -60,7 +61,7 @@ class RevisionInput(BaseModel):
     expected_revision: int = Field(strict=True, ge=1)
 
 
-class EditInput(ExpenseInput, RevisionInput):
+class EditInput(TransactionInput, RevisionInput):
     pass
 
 
@@ -74,7 +75,7 @@ def write(request, service, ledger_id, key, action, **kwargs):
 
 
 @router.post("/transactions", status_code=201)
-def create(ledger_id: UUID, body: ExpenseInput, request: Request, service: Store, key: Key):
+def create(ledger_id: UUID, body: TransactionInput, request: Request, service: Store, key: Key):
     return write(
         request, service, ledger_id, key, "CREATE_DRAFT", data=body.model_dump(mode="json")
     )

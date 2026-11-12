@@ -139,7 +139,7 @@ class Ledger:
         categories = tuple(
             Category(uuid4(), ledger_id, TransactionType.EXPENSE, name=label)
             for label in ("水电", "日用品", "餐饮", "其他")
-        )
+        ) + (Category(uuid4(), ledger_id, TransactionType.INCOME, name="共同收入"),)
         return cls(
             ledger_id, LedgerStatus.ACTIVE, (creator,), categories, name.strip(), purpose.strip()
         )
