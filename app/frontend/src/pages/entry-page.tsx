@@ -69,7 +69,7 @@ export function EntryPage() {
         status: "pending",
       },
     });
-    navigate("/");
+    navigate("/prototype");
   }
 
   function error(name: string) {

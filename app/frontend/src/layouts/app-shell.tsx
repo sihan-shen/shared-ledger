@@ -31,7 +31,7 @@ import { useLedger } from "@/state/ledger";
 import { cn } from "@/lib/utils";
 
 const links = [
-  { path: "/", label: "账本首页", short: "首页", icon: Home },
+  { path: "/prototype", label: "账本首页", short: "首页", icon: Home },
   { path: "/entry", label: "记一笔", short: "记账", icon: Plus },
   { path: "/review", label: "独立审核", short: "审核", icon: CheckCheck },
   { path: "/settlement", label: "结算与还款", short: "结算", icon: Wallet },
@@ -74,7 +74,7 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
 
 function Brand() {
   return (
-    <Link to="/" className="flex min-h-11 items-center gap-3">
+    <Link to="/prototype" className="flex min-h-11 items-center gap-3">
       <span className="flex size-10 items-center justify-center rounded-md bg-primary text-primary-foreground">
         <BookOpen aria-hidden="true" className="size-5" />
       </span>
@@ -169,8 +169,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               variant="outline"
               className="hidden bg-accent text-primary sm:inline-flex"
             >
-              SDS · 青绿
+              界面原型 · 演示数据
             </Badge>
+            <Button asChild variant="outline" size="sm"><Link to="/ledgers">进入真实账本</Link></Button>
             <ConfirmAction
               title="重置演示数据？"
               description="本次添加的账目和审核操作将被清除，恢复初始示例。"

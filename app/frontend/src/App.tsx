@@ -1,73 +1,69 @@
-import { lazy, Suspense } from "react";
-import { Link, Route, Routes } from "react-router-dom";
-import { AppShell } from "@/layouts/app-shell";
-import { HomePage } from "@/pages/home-page";
+import { lazy, Suspense, useState, type ReactNode } from "react";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { errorMessage } from "@/api/ledger-api";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/domain/empty-state";
+import { AccountPage } from "@/pages/account-page";
+import { LedgerCreatePage, LedgerDetailPage, LedgerListPage } from "@/pages/ledger-pages";
+import { SessionProvider, useSession } from "@/state/session";
 
-const EntryPage = lazy(() =>
-  import("@/pages/entry-page").then((module) => ({
-    default: module.EntryPage,
-  })),
-);
-const ReviewPage = lazy(() =>
-  import("@/pages/review-page").then((module) => ({
-    default: module.ReviewPage,
-  })),
-);
-const SettlementPage = lazy(() =>
-  import("@/pages/settlement-page").then((module) => ({
-    default: module.SettlementPage,
-  })),
-);
-const AdminPage = lazy(() =>
-  import("@/pages/admin-page").then((module) => ({
-    default: module.AdminPage,
-  })),
-);
-const ComponentsPage = lazy(() =>
-  import("@/pages/components-page").then((module) => ({
-    default: module.ComponentsPage,
-  })),
-);
+const PrototypeApp = lazy(() => import("@/pages/prototype-app"));
 
-const DesignPage = lazy(() => import("@/pages/design-pages").then(module => ({ default: module.DesignPage })));
+function Protected({ children, allowRestricted = false }: { children: ReactNode; allowRestricted?: boolean }) {
+  const { session } = useSession();
+  const location = useLocation();
+  if (!session) return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  if (session.must_change_password && !allowRestricted) {
+    return <Navigate to="/change-password" state={{ from: location.pathname }} replace />;
+  }
+  return children;
+}
+
+function ConnectedApp() {
+  const { api, session, error: sessionError, refresh, accept, checkFailure, authBusy: busy, setAuthBusy: setBusy } = useSession();
+  const [error, setError] = useState("");
+  async function logout() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try { await api.logout(); accept(null); }
+    catch (failure) { setError(errorMessage(failure)); checkFailure(failure); }
+    finally { setBusy(false); }
+  }
+  return <div className="min-h-dvh">
+    <header className="border-b bg-card px-5 py-4 sm:px-8">
+      <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3">
+        <Link to="/ledgers" className="text-lg font-semibold text-primary">共享账本</Link>
+        {session && <div className="flex flex-wrap items-center gap-3 text-sm"><span>{session.display_name}</span>
+          {!session.must_change_password && <Link to="/change-password" className="text-primary">修改密码</Link>}
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void logout()}>{busy ? "正在退出…" : "退出登录"}</Button></div>}
+      </div>
+    </header>
+    <main className="mx-auto max-w-4xl px-5 py-8 sm:px-8">
+      {error && <p role="alert" className="mb-6 text-sm text-destructive">{error}</p>}
+      {sessionError ? <div className="grid justify-items-start gap-4"><p role="alert">{sessionError}</p>
+        <Button onClick={() => void refresh()}>重新连接</Button></div>
+        : session === undefined ? <p role="status">正在检查登录状态…</p>
+          : <div key={session?.user_id ?? "guest"}><Routes>
+            <Route path="/" element={<Navigate to="/ledgers" replace />} />
+            <Route path="/login" element={<AccountPage key="login" />} />
+            <Route path="/change-password" element={<Protected allowRestricted><AccountPage key="password" changePassword /></Protected>} />
+            <Route path="/ledgers" element={<Protected><LedgerListPage /></Protected>} />
+            <Route path="/ledgers/new" element={<Protected><LedgerCreatePage /></Protected>} />
+            <Route path="/ledgers/:ledgerId" element={<Protected><LedgerDetailPage /></Protected>} />
+            <Route path="*" element={<div className="grid gap-4"><h1 className="page-title">页面不存在</h1><Link to="/ledgers" className="text-primary">返回我的账本</Link></div>} />
+          </Routes></div>}
+    </main>
+    <footer className="mx-auto max-w-4xl border-t px-5 py-6 text-xs text-muted-foreground sm:px-8">
+      <Link to="/prototype" className="underline underline-offset-4">查看界面原型（演示数据）</Link>
+    </footer>
+  </div>;
+}
 
 export default function App() {
-  return (
-    <AppShell>
-      <Suspense
-        fallback={
-          <p role="status" className="py-12 text-center text-muted-foreground">
-            正在打开页面…
-          </p>
-        }
-      >
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/entry" element={<EntryPage />} />
-          <Route path="/review" element={<ReviewPage />} />
-          <Route path="/settlement" element={<SettlementPage />} />
-          <Route path="/admin" element={<AdminPage />} />
-          <Route path="/components" element={<ComponentsPage />} />
-          <Route path="/design" element={<DesignPage />} />
-          <Route path="/design/:screen" element={<DesignPage />} />
-          <Route
-            path="*"
-            element={
-              <EmptyState
-                title="页面不存在"
-                description="请从导航中选择页面，或回到账本首页。"
-                action={
-                  <Button asChild>
-                    <Link to="/">返回首页</Link>
-                  </Button>
-                }
-              />
-            }
-          />
-        </Routes>
-      </Suspense>
-    </AppShell>
-  );
+  const { pathname } = useLocation();
+  const prototype = ["/prototype", "/entry", "/review", "/settlement", "/admin", "/components", "/design"]
+    .some(path => pathname === path || pathname.startsWith(`${path}/`));
+  return prototype ? <Suspense fallback={<p role="status" className="p-8">正在打开原型…</p>}>
+    <PrototypeApp />
+  </Suspense> : <SessionProvider><ConnectedApp /></SessionProvider>;
 }
