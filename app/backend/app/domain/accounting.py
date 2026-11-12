@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.domain.repayments import Repayment, RepaymentStatus
 from app.domain.transactions import TransactionStatus, TransactionType, TransactionVersion
 
 
@@ -13,6 +14,8 @@ class MemberFigures:
     expense_share_cents: int = 0
     received_income_cents: int = 0
     income_share_cents: int = 0
+    confirmed_paid_cents: int = 0
+    confirmed_received_cents: int = 0
 
     @property
     def balance_cents(self) -> int:
@@ -21,6 +24,8 @@ class MemberFigures:
             - self.expense_share_cents
             + self.income_share_cents
             - self.received_income_cents
+            + self.confirmed_paid_cents
+            - self.confirmed_received_cents
         )
 
 
@@ -34,9 +39,13 @@ class LedgerFigures:
 
     @classmethod
     def calculate(
-        cls, member_ids: tuple[UUID, ...], versions: list[TransactionVersion], month: str
+        cls,
+        member_ids: tuple[UUID, ...],
+        versions: list[TransactionVersion],
+        month: str,
+        repayments: tuple[Repayment, ...] = (),
     ):
-        amounts = {member_id: [0, 0, 0, 0] for member_id in member_ids}
+        amounts = {member_id: [0, 0, 0, 0, 0, 0] for member_id in member_ids}
         expense, income, month_expense = 0, 0, 0
         for version in versions:
             if version.status != TransactionStatus.APPROVED:
@@ -53,6 +62,10 @@ class LedgerFigures:
             amounts[content.cash_actor_membership_id][0 if is_expense else 2] += amount
             for share in content.allocation_plan.shares:
                 amounts[share.member_id][1 if is_expense else 3] += share.amount_cents
+        for repayment in repayments:
+            if repayment.status == RepaymentStatus.CONFIRMED:
+                amounts[repayment.payer_id][4] += repayment.amount_cents
+                amounts[repayment.payee_id][5] += repayment.amount_cents
         members = tuple(MemberFigures(member_id, *values) for member_id, values in amounts.items())
         if sum(item.balance_cents for item in members) != 0:
             raise ValueError("成员余额合计必须为零")

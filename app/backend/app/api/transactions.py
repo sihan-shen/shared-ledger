@@ -9,8 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.session import auth_store, session_token, verify_csrf
 from app.application.auth import AuthenticationError, PasswordChangeRequired
 from app.storage.ledgers import LedgerUnavailable
-from app.storage.repository import RevisionConflict
-from app.storage.transactions import PostgresTransactions, TransactionRequestConflict
+from app.storage.repository import RequestKeyConflict, RevisionConflict
+from app.storage.transactions import PostgresTransactions
 
 router = APIRouter(prefix="/api/ledgers/{ledger_id}", tags=["transactions"])
 
@@ -24,7 +24,7 @@ def store(request: Request):
         raise
     except LedgerUnavailable as error:
         raise HTTPException(404, {"code": "NOT_FOUND", "message": str(error)}) from None
-    except TransactionRequestConflict as error:
+    except RequestKeyConflict as error:
         raise HTTPException(409, {"code": "IDEMPOTENCY_CONFLICT", "message": str(error)}) from None
     except RevisionConflict as error:
         raise HTTPException(409, {"code": "REVISION_CONFLICT", "message": str(error)}) from None

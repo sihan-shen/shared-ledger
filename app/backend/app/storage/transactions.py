@@ -2,17 +2,15 @@
 
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.application.transactions import TransactionService
-from app.domain.accounting import LedgerFigures
 from app.domain.allocations import Allocation, AllocationPlan
 from app.domain.ledgers import MembershipRole
 from app.domain.transactions import (
@@ -21,18 +19,16 @@ from app.domain.transactions import (
     TransactionType,
     TransactionVersion,
 )
+from app.storage.accounting import AccountingRepository
 from app.storage.auth import PostgresAuth
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import (
     LedgerRepository,
+    RequestKeyConflict,
     RevisionConflict,
     VersionRepository,
     audit_snapshot,
 )
-
-
-class TransactionRequestConflict(RevisionConflict):
-    """A key already belongs to a different command; the original outcome must be preserved."""
 
 
 class PostgresTransactions:
@@ -60,6 +56,7 @@ class PostgresTransactions:
                 "003_ledger_opening.sql",
                 "004_members.sql",
                 "005_first_approval.sql",
+                "006_repayments.sql",
             )
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
@@ -196,6 +193,8 @@ class PostgresTransactions:
             if result.rowcount != 1:
                 raise RevisionConflict("收支已有生效版本，请刷新后处理")
         operation_id = repository.append_audit(version, user_id, actor.id, action, before)
+        if action == "APPROVE":
+            AccountingRepository(connection).reconcile(ledger, actor, operation_id)
         return version, operation_id
 
     def _context(self, connection, token, ledger_id):
@@ -298,7 +297,7 @@ class PostgresTransactions:
                 previous = cursor.fetchone()
             if previous is not None:
                 if previous["command"] != command:
-                    raise TransactionRequestConflict("此请求键已用于不同内容")
+                    raise RequestKeyConflict("此请求键已用于不同内容")
                 version = self._visible(connection, ledger, actor, previous["version_id"])
                 self._authorize(actor, version, action)
                 return {
@@ -422,18 +421,7 @@ class PostgresTransactions:
     def figures(self, token: str, ledger_id: UUID) -> dict:
         with psycopg.connect(self._dsn) as connection:
             ledger, _ = self._context(connection, token, ledger_id)
-            ids = connection.execute(
-                "SELECT current_version_id FROM transactions WHERE ledger_id=%s "
-                "AND current_version_id IS NOT NULL",
-                (ledger_id,),
-            ).fetchall()
-            repository = VersionRepository(connection)
-            versions = [repository.load_locked(ledger_id, row[0]) for row in ids]
-            figures = LedgerFigures.calculate(
-                tuple(m.id for m in ledger.memberships),
-                versions,
-                datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m"),
-            )
+            figures = AccountingRepository(connection).figures(ledger)
             return {
                 **asdict(figures),
                 "scope": "LEDGER_PERIOD",

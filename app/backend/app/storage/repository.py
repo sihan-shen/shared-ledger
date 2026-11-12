@@ -27,6 +27,10 @@ class RevisionConflict(ValueError):
     """The saved version changed since the caller last read it."""
 
 
+class RequestKeyConflict(RevisionConflict):
+    """A request key is already bound to different content."""
+
+
 def version_record(version: TransactionVersion) -> dict:
     content = version.content
     return {
