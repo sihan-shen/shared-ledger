@@ -10,11 +10,13 @@ from fastapi.responses import JSONResponse
 from app.api.auth import router as auth_router
 from app.api.ledgers import router as ledger_router
 from app.api.members import router as member_router
+from app.api.settlement import router as settlement_router
 from app.api.transactions import router as transaction_router
 from app.application.auth import AuthenticationError, PasswordChangeRequired
 from app.storage.auth import PostgresAuth
 from app.storage.ledgers import PostgresLedgers
 from app.storage.members import PostgresMembers
+from app.storage.settlement import PostgresSettlement
 from app.storage.transactions import PostgresTransactions
 
 
@@ -52,10 +54,12 @@ def create_app(
     app.state.app_origin = configured_origin
     app.state.members = PostgresMembers(dsn, app.state.auth) if dsn else None
     app.state.transactions = PostgresTransactions(dsn, app.state.auth) if dsn else None
+    app.state.settlement = PostgresSettlement(dsn, app.state.auth) if dsn else None
     app.include_router(auth_router)
     app.include_router(ledger_router)
     app.include_router(member_router)
     app.include_router(transaction_router)
+    app.include_router(settlement_router)
 
     @app.exception_handler(AuthenticationError)
     async def authentication_error(request: Request, error: AuthenticationError) -> JSONResponse:
