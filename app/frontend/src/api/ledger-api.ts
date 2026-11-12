@@ -23,6 +23,32 @@ export interface LedgerCreation {
   purpose: string;
 }
 
+export type MembershipRole = "MEMBER" | "ADMIN" | "REVIEWER";
+export interface MemberInfo {
+  id: string;
+  display_name: string | null;
+  status: "ACTIVE" | "LEFT";
+  join_seq: number;
+  roles: MembershipRole[];
+  row_revision: number;
+}
+export interface InvitationInfo {
+  id: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  used_at: string | null;
+  revoked_at: string | null;
+}
+export interface InvitationPreview {
+  ledger_id: string;
+  name: string | null;
+  inviter: string | null;
+  expires_at: string;
+  already_member: boolean;
+}
+export interface CategoryInfo { id: string; name: string | null; type: "EXPENSE" | "INCOME"; enabled: boolean; }
+
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string) {
     super(message);
@@ -37,11 +63,11 @@ export class LedgerApi {
     this.csrfToken = session?.csrf_token ?? "";
   }
 
-  private async request<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  private async request<T>(path: string, body?: unknown, headers?: Record<string, string>, method = body === undefined ? "GET" : "POST"): Promise<T> {
     let response: Response;
     try {
       response = await fetch(`/api${path}`, {
-        method: body === undefined ? "GET" : "POST",
+        method,
         credentials: "same-origin",
         cache: "no-store",
         headers: {
@@ -88,6 +114,23 @@ export class LedgerApi {
   getLedger(id: string) { return this.request<LedgerInfo>(`/ledgers/${encodeURIComponent(id)}`); }
   createLedger({ key, name, purpose }: LedgerCreation) {
     return this.request<LedgerInfo & { operation_id: string }>("/ledgers", { name, purpose }, { "Idempotency-Key": key });
+  }
+  members(ledgerId: string) { return this.request<MemberInfo[]>(`/ledgers/${encodeURIComponent(ledgerId)}/members`); }
+  categories(ledgerId: string) { return this.request<CategoryInfo[]>(`/ledgers/${encodeURIComponent(ledgerId)}/categories`); }
+  changeRoles(ledgerId: string, member: MemberInfo, roles: MembershipRole[]) {
+    return this.request<void>(`/ledgers/${encodeURIComponent(ledgerId)}/members/${member.id}/roles`,
+      { roles, expected_revision: member.row_revision }, undefined, "PUT");
+  }
+  invitations(ledgerId: string) { return this.request<InvitationInfo[]>(`/ledgers/${encodeURIComponent(ledgerId)}/invitations`); }
+  createInvitation(ledgerId: string, key: string) {
+    return this.request<InvitationInfo & { token: string | null }>(`/ledgers/${encodeURIComponent(ledgerId)}/invitations`, {}, { "Idempotency-Key": key });
+  }
+  revokeInvitation(ledgerId: string, invitationId: string) {
+    return this.request<void>(`/ledgers/${encodeURIComponent(ledgerId)}/invitations/${invitationId}/revoke`, {});
+  }
+  inspectInvitation(token: string) { return this.request<InvitationPreview>("/invitations/inspect", { token }); }
+  acceptInvitation(token: string) {
+    return this.request<{ ledger_id: string; membership_id: string; already_member: boolean }>("/invitations/accept", { token });
   }
 }
 

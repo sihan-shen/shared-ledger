@@ -1,9 +1,10 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { errorMessage } from "@/api/ledger-api";
 import { Button } from "@/components/ui/button";
 import { AccountPage } from "@/pages/account-page";
 import { LedgerCreatePage, LedgerDetailPage, LedgerListPage } from "@/pages/ledger-pages";
+import { JoinPage, MembersPage } from "@/pages/member-pages";
 import { SessionProvider, useSession } from "@/state/session";
 
 const PrototypeApp = lazy(() => import("@/pages/prototype-app"));
@@ -15,7 +16,7 @@ function Protected({ children, allowRestricted = false }: { children: ReactNode;
   if (session.must_change_password && !allowRestricted) {
     return <Navigate to="/change-password" state={{ from: location.pathname }} replace />;
   }
-  return children;
+  return <Fragment key={location.pathname}>{children}</Fragment>;
 }
 
 function ConnectedApp() {
@@ -50,6 +51,8 @@ function ConnectedApp() {
             <Route path="/ledgers" element={<Protected><LedgerListPage /></Protected>} />
             <Route path="/ledgers/new" element={<Protected><LedgerCreatePage /></Protected>} />
             <Route path="/ledgers/:ledgerId" element={<Protected><LedgerDetailPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/members" element={<Protected><MembersPage /></Protected>} />
+            <Route path="/join/:invitationToken" element={<Protected><JoinPage /></Protected>} />
             <Route path="*" element={<div className="grid gap-4"><h1 className="page-title">页面不存在</h1><Link to="/ledgers" className="text-primary">返回我的账本</Link></div>} />
           </Routes></div>}
     </main>

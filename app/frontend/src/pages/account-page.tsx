@@ -11,7 +11,7 @@ export function AccountPage({ changePassword = false }: { changePassword?: boole
   const location = useLocation();
   const navigate = useNavigate();
   const [error, setError] = useState("");
-  const destination = typeof location.state?.from === "string" && location.state.from.startsWith("/ledgers")
+  const destination = typeof location.state?.from === "string" && (location.state.from.startsWith("/ledgers") || /^\/join\/[A-Za-z0-9_-]{43}$/.test(location.state.from))
     ? location.state.from : "/ledgers";
 
   if (!changePassword && session) {
