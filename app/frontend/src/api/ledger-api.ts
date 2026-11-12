@@ -49,7 +49,9 @@ export interface InvitationPreview {
 }
 export interface CategoryInfo { id: string; name: string | null; type: "EXPENSE" | "INCOME"; enabled: boolean; }
 
-export interface ExpenseInput {
+export type TransactionType = "EXPENSE" | "INCOME";
+export interface TransactionInput {
+  type?: TransactionType;
   amount_cents: number;
   occurred_on: string;
   category_id: string;
@@ -88,7 +90,7 @@ export interface TransactionCommand {
   key: string;
   action: TransactionAction;
   version_id?: string;
-  data?: ExpenseInput;
+  data?: TransactionInput;
   expected_revision?: number;
   reason?: string;
 }
