@@ -82,7 +82,7 @@ export function LedgerDetailPage() {
       : ledger ? <section className="grid gap-6 rounded-md border bg-card p-6 sm:p-8"><h1 className="page-title break-words">{ledger.name}</h1>
         <LedgerMetadata ledger={ledger} />
         <Button asChild variant="outline"><Link to={`/ledgers/${ledger.id}/members`}>查看成员与邀请</Link></Button>
-        <p className="border-t pt-5 text-sm text-muted-foreground">收支记录正在接入。</p>
+        <Button asChild><Link to={`/ledgers/${ledger.id}/transactions`}>收支与审核</Link></Button>
       </section> : <p role="status">正在读取账本…</p>}
   </div>;
 }

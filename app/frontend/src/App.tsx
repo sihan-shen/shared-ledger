@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { AccountPage } from "@/pages/account-page";
 import { LedgerCreatePage, LedgerDetailPage, LedgerListPage } from "@/pages/ledger-pages";
 import { JoinPage, MembersPage } from "@/pages/member-pages";
+import { ExpenseEntryPage, TransactionDetailPage, TransactionListPage } from "@/pages/transaction-pages";
 import { SessionProvider, useSession } from "@/state/session";
 
 const PrototypeApp = lazy(() => import("@/pages/prototype-app"));
@@ -53,6 +54,10 @@ function ConnectedApp() {
             <Route path="/ledgers/:ledgerId" element={<Protected><LedgerDetailPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/members" element={<Protected><MembersPage /></Protected>} />
             <Route path="/join/:invitationToken" element={<Protected><JoinPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/transactions" element={<Protected><TransactionListPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/transactions/new" element={<Protected><ExpenseEntryPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/transactions/:versionId" element={<Protected><TransactionDetailPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/transactions/:versionId/edit" element={<Protected><ExpenseEntryPage /></Protected>} />
             <Route path="*" element={<div className="grid gap-4"><h1 className="page-title">页面不存在</h1><Link to="/ledgers" className="text-primary">返回我的账本</Link></div>} />
           </Routes></div>}
     </main>

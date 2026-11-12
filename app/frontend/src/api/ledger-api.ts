@@ -49,6 +49,59 @@ export interface InvitationPreview {
 }
 export interface CategoryInfo { id: string; name: string | null; type: "EXPENSE" | "INCOME"; enabled: boolean; }
 
+export interface ExpenseInput {
+  amount_cents: number;
+  occurred_on: string;
+  category_id: string;
+  cash_actor_membership_id: string;
+  note: string;
+  allocation_mode: "EQUAL" | "SPECIFIED";
+  shares: { membership_id: string; amount_cents: number | null }[];
+}
+export interface TransactionInfo {
+  id: string;
+  transaction_id: string;
+  version_no: number;
+  entered_by_membership_id: string;
+  type: "EXPENSE" | "INCOME";
+  amount_cents: number;
+  occurred_on: string;
+  category_id: string;
+  cash_actor_membership_id: string;
+  note: string;
+  status: "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN";
+  row_revision: number;
+  reviewed_by_membership_id: string | null;
+  reason: string | null;
+  created_at: string | null;
+  reviewed_at: string | null;
+  effective: boolean;
+  allocations: { membership_id: string; amount_cents: number }[];
+  can_edit: boolean;
+  can_submit: boolean;
+  can_withdraw: boolean;
+  can_approve: boolean;
+  can_reject: boolean;
+}
+export type TransactionAction = "CREATE_DRAFT" | "EDIT" | "SUBMIT" | "WITHDRAW" | "APPROVE" | "REJECT";
+export interface TransactionCommand {
+  key: string;
+  action: TransactionAction;
+  version_id?: string;
+  data?: ExpenseInput;
+  expected_revision?: number;
+  reason?: string;
+}
+export interface LedgerFigures {
+  scope: "LEDGER_PERIOD";
+  expense_cents: number;
+  income_cents: number;
+  difference_cents: number;
+  month: string;
+  month_expense_cents: number;
+  members: { membership_id: string; paid_expense_cents: number; expense_share_cents: number; received_income_cents: number; income_share_cents: number; balance_cents: number }[];
+}
+
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string) {
     super(message);
@@ -131,6 +184,20 @@ export class LedgerApi {
   inspectInvitation(token: string) { return this.request<InvitationPreview>("/invitations/inspect", { token }); }
   acceptInvitation(token: string) {
     return this.request<{ ledger_id: string; membership_id: string; already_member: boolean }>("/invitations/accept", { token });
+  }
+  transactions(ledgerId: string, view: string, offset = 0) {
+    return this.request<{ items: TransactionInfo[]; next_offset: number | null }>(`/ledgers/${encodeURIComponent(ledgerId)}/transactions?view=${encodeURIComponent(view)}&offset=${offset}`);
+  }
+  transaction(ledgerId: string, id: string) { return this.request<TransactionInfo>(`/ledgers/${encodeURIComponent(ledgerId)}/transactions/${encodeURIComponent(id)}`); }
+  figures(ledgerId: string) { return this.request<LedgerFigures>(`/ledgers/${encodeURIComponent(ledgerId)}/figures`); }
+  writeTransaction(ledgerId: string, command: TransactionCommand) {
+    const root = `/ledgers/${encodeURIComponent(ledgerId)}/transactions`;
+    const target = `${root}/${encodeURIComponent(command.version_id ?? "")}`;
+    const headers = { "Idempotency-Key": command.key };
+    if (command.action === "CREATE_DRAFT") return this.request<TransactionInfo>(root, command.data, headers);
+    if (command.action === "EDIT") return this.request<TransactionInfo>(target, { ...command.data, expected_revision: command.expected_revision }, headers, "PATCH");
+    return this.request<TransactionInfo>(`${target}/${command.action.toLowerCase()}`,
+      { expected_revision: command.expected_revision, ...(command.reason === undefined ? {} : { reason: command.reason }) }, headers);
   }
 }
 

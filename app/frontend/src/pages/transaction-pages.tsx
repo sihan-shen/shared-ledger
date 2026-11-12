@@ -1,0 +1,155 @@
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { errorMessage, type CategoryInfo, type ExpenseInput, type LedgerFigures, type LedgerInfo, type MemberInfo, type TransactionAction, type TransactionInfo } from "@/api/ledger-api";
+import { ConfirmAction } from "@/components/domain/confirm-action";
+import { ExpenseForm } from "@/components/domain/expense-form";
+import { TransactionRequestStatus } from "@/components/domain/transaction-request-status";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { formatMoney } from "@/lib/money";
+import { useSession } from "@/state/session";
+import { useTransactionCommand } from "@/state/transaction-command";
+
+const statuses: Record<TransactionInfo["status"], string> = { DRAFT: "草稿", PENDING: "待审核", APPROVED: "已审核", REJECTED: "已驳回", WITHDRAWN: "已撤回" };
+const nameOf = (members: MemberInfo[], id: string | null) => members.find(m => m.id === id)?.display_name ?? "历史成员";
+type Context = { ledger: LedgerInfo; members: MemberInfo[]; categories: CategoryInfo[] };
+
+function useEntryContext(ledgerId: string, versionId?: string, revision = 0) {
+  const { api, checkFailure } = useSession();
+  const [data, setData] = useState<Context & { version?: TransactionInfo }>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setData(undefined); setError("");
+    Promise.all([api.getLedger(ledgerId), api.members(ledgerId), api.categories(ledgerId), versionId ? api.transaction(ledgerId,versionId) : Promise.resolve(undefined)])
+      .then(([ledger,members,categories,version]) => { if (active) setData({ledger,members,categories,version}); })
+      .catch(failure => { if (active) { setError(errorMessage(failure)); checkFailure(failure); } });
+    return () => { active = false; };
+  },[api,checkFailure,ledgerId,versionId,revision]);
+  return {data,error};
+}
+
+export function TransactionListPage() {
+  const { ledgerId = "" } = useParams();
+  const { api, checkFailure } = useSession();
+  const [view, setView] = useState("approved");
+  const [offset, setOffset] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const [data, setData] = useState<{ ledger: LedgerInfo; members: MemberInfo[]; items: TransactionInfo[]; next_offset: number|null; figures: LedgerFigures }>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true; setData(undefined); setError("");
+    Promise.all([api.getLedger(ledgerId),api.members(ledgerId),api.transactions(ledgerId,view,offset),api.figures(ledgerId)])
+      .then(([ledger,members,list,figures]) => { if (active) setData({ledger,members,...list,figures}); })
+      .catch(failure => { if (active) { setError(errorMessage(failure)); checkFailure(failure); } });
+    return () => { active = false; };
+  },[api,checkFailure,ledgerId,view,offset,revision]);
+  return <div className="page-stack">
+    <Link to={`/ledgers/${ledgerId}`} className="text-sm text-primary underline underline-offset-4">← 返回账本</Link>
+    <div className="flex flex-wrap items-center justify-between gap-4"><h1 className="page-title">收支与审核</h1>
+      {data?.ledger.status === "ACTIVE" && <Button asChild><Link to={`/ledgers/${ledgerId}/transactions/new`}>记一笔支出</Link></Button>}</div>
+    <div className="flex flex-wrap items-center gap-3"><Label htmlFor="transaction-view">记录范围</Label>
+      <select id="transaction-view" className="h-10 rounded-md border bg-background px-3 text-sm" value={view} onChange={e => {setView(e.target.value);setOffset(0);}}>
+        <option value="approved">已审核生效</option><option value="mine">我录入的</option><option value="pending">待我审核</option><option value="all">全部可见记录</option>
+      </select><Button variant="outline" onClick={() => setRevision(n => n+1)}>刷新记录</Button></div>
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {!data ? !error && <p role="status">正在读取记录…</p> : <>
+      <section className="grid gap-4 rounded-md border bg-card p-5">
+        <h2 className="section-title">{data.ledger.name} · 正式金额</h2>
+        <p className="text-xs text-muted-foreground">整个账本，仅计当前生效的已审核记录；不随下方记录范围变化。还款功能尚未接入。</p>
+        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">{[["总支出",data.figures.expense_cents],["总收入",data.figures.income_cents],[`${data.figures.month} 支出`,data.figures.month_expense_cents]].map(([label,value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-2 text-lg font-semibold">{formatMoney(Number(value))}</dd></div>)}</dl>
+        <ul className="grid gap-2 border-t pt-4 text-sm">{data.figures.members.map(member => <li key={member.membership_id} className="flex justify-between gap-3"><span>{nameOf(data.members,member.membership_id)} · 净余额</span><span>{formatMoney(member.balance_cents)}</span></li>)}</ul>
+        <p className="text-xs text-muted-foreground">余额正数为应收，负数为应付。本月支出按发生日期和北京时间归属月份。</p>
+      </section>
+      {!data.items.length ? <p className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">暂无此范围内的记录。</p> : <ul className="grid gap-3">{data.items.map(item => <li key={item.id}>
+        <Link className="grid gap-3 rounded-md border bg-card p-5 hover:border-primary" to={`/ledgers/${ledgerId}/transactions/${item.id}`}>
+          <div className="flex flex-wrap items-center justify-between gap-3"><span className="font-semibold">{formatMoney(item.amount_cents)} · {item.type === "EXPENSE" ? "支出" : "收入"}</span><Badge variant="outline">{statuses[item.status]}</Badge></div>
+          <p className="break-words text-sm">{item.note || "未填写说明"}</p><p className="text-xs text-muted-foreground">{item.occurred_on} · {nameOf(data.members,item.entered_by_membership_id)}录入 · {nameOf(data.members,item.cash_actor_membership_id)}经手</p>
+        </Link></li>)}</ul>}
+      <div className="flex gap-3"><Button variant="outline" disabled={offset===0} onClick={() => setOffset(n => Math.max(0,n-50))}>上一页</Button><Button variant="outline" disabled={data.next_offset===null} onClick={() => setOffset(data.next_offset!)}>下一页</Button></div>
+    </>}
+  </div>;
+}
+
+export function ExpenseEntryPage() {
+  const { ledgerId = "", versionId } = useParams();
+  const navigate = useNavigate();
+  const [revision, setRevision] = useState(0);
+  const {data,error} = useEntryContext(ledgerId,versionId,revision);
+  const request = useTransactionCommand(ledgerId,versionId ?? "new", value => navigate(`/ledgers/${ledgerId}/transactions/${value.id}`,{replace:true}));
+  const initial: ExpenseInput | undefined = request.pending?.data ?? (data?.version ? {
+    amount_cents:data.version.amount_cents,occurred_on:data.version.occurred_on,category_id:data.version.category_id,
+    cash_actor_membership_id:data.version.cash_actor_membership_id,note:data.version.note,
+    allocation_mode:"SPECIFIED",shares:data.version.allocations,
+  } : undefined);
+  return <section className="mx-auto grid max-w-xl gap-5 rounded-md border bg-card p-6">
+    <Link to={`/ledgers/${ledgerId}/transactions${versionId ? `/${versionId}` : ""}`} className="text-sm text-primary underline underline-offset-4">← 返回记录</Link>
+    <h1 className="page-title">{versionId ? "编辑未生效支出" : "记一笔支出"}</h1>
+    <TransactionRequestStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
+    {error ? <><p role="alert" className="text-destructive">{error}</p><Button variant="outline" onClick={() => setRevision(n => n+1)}>重新读取</Button></>
+      : !data ? <p role="status">正在读取录入选项…</p>
+        : versionId && (!data.version?.can_edit || data.version.type !== "EXPENSE") ? <p>当前记录不能由你编辑，请返回详情检查状态。</p>
+          : <ExpenseForm key={`${data.version?.row_revision ?? "new"}`} members={data.members} categories={data.categories} payerId={data.ledger.membership_id}
+            initial={initial} disabled={request.busy || !!request.pending || data.ledger.status !== "ACTIVE"}
+            onSave={input => request.run(versionId ? {action:"EDIT",version_id:versionId,expected_revision:data.version!.row_revision,data:input} : {action:"CREATE_DRAFT",data:input})} />}
+  </section>;
+}
+
+export function TransactionDetailPage() {
+  const { ledgerId = "", versionId = "" } = useParams();
+  const [revision, setRevision] = useState(0);
+  const {data,error} = useEntryContext(ledgerId,versionId,revision);
+  const [notice, setNotice] = useState("");
+  const [reason, setReason] = useState("");
+  const [localError, setLocalError] = useState("");
+  const request = useTransactionCommand(ledgerId,versionId,value => {setNotice(`已确认操作，当前状态：${statuses[value.status]}。`);setReason("");setRevision(n => n+1);});
+  const version = data?.version;
+  function act(action: TransactionAction) {
+    if (!version || request.busy || request.pending) return;
+    setLocalError("");setNotice("");
+    if ((action === "REJECT" || action === "WITHDRAW") && (!reason.trim() || Array.from(reason.trim()).length>200)) {
+      setLocalError("撤回或驳回须填写1～200字原因。");return;
+    }
+    request.run({action,version_id:versionId,expected_revision:version.row_revision,
+      ...(["REJECT","WITHDRAW"].includes(action) ? {reason:reason.trim()} : {})});
+  }
+  const disabled = request.busy || !!request.pending;
+  return <div className="page-stack">
+    <Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline underline-offset-4">← 收支与审核</Link>
+    <h1 className="page-title">收支详情</h1>
+    <TransactionRequestStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
+    {notice && <p role="status" className="text-sm">{notice}</p>}
+    {localError && <p role="alert" className="text-sm text-destructive">{localError}</p>}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+    <Button variant="outline" className="self-start" onClick={() => setRevision(n => n+1)}>重新读取当前记录</Button>
+    {!data || !version ? !error && <p role="status">正在读取详情…</p> : <>
+      <section className="grid gap-5 rounded-md border bg-card p-6">
+        <div className="flex flex-wrap justify-between gap-3"><h2 className="text-2xl font-semibold">{formatMoney(version.amount_cents)}</h2><Badge variant="outline">{statuses[version.status]}</Badge></div>
+        <p className="whitespace-pre-wrap break-words">{version.note || "未填写说明"}</p>
+        <dl className="grid gap-3 text-sm"><div><dt className="text-muted-foreground">发生日期／分类</dt><dd>{version.occurred_on} · {data.categories.find(c => c.id===version.category_id)?.name ?? "未记录名称"}</dd></div>
+          <div><dt className="text-muted-foreground">录入人／实际经手人</dt><dd>{nameOf(data.members,version.entered_by_membership_id)}／{nameOf(data.members,version.cash_actor_membership_id)}</dd></div>
+          <div><dt className="text-muted-foreground">录入时间（北京时间）</dt><dd>{version.created_at ? new Date(version.created_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"}) : "未记录"}</dd></div>
+          {version.reviewed_by_membership_id && <div><dt className="text-muted-foreground">审核人</dt><dd>{nameOf(data.members,version.reviewed_by_membership_id)}</dd></div>}
+          {version.reviewed_at && <div><dt className="text-muted-foreground">审核时间（北京时间）</dt><dd>{new Date(version.reviewed_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})}</dd></div>}
+          {version.reason && <div><dt className="text-muted-foreground">撤回／驳回原因</dt><dd className="whitespace-pre-wrap">{version.reason}</dd></div>}
+        </dl>
+        <div className="grid gap-3 border-t pt-4"><h3 className="font-medium">{version.type === "EXPENSE" ? "承担明细" : "受益明细"}</h3>{version.allocations.map(share => <div key={share.membership_id} className="flex justify-between gap-3 text-sm"><span>{nameOf(data.members,share.membership_id)}</span><span>{formatMoney(share.amount_cents)}</span></div>)}</div>
+        <p className="text-sm text-muted-foreground">{version.effective ? "当前生效版本，已计入正式金额。" : "尚未生效，不计入正式统计或余额。"}</p>
+      </section>
+      <section className="grid gap-4 rounded-md border bg-card p-6">
+        <h2 className="section-title">处理记录</h2><p className="text-sm text-muted-foreground">录入人与审核人须为不同成员；管理员身份本身没有审核权。</p>
+        <div className="flex flex-wrap gap-3">
+          {version.can_edit && version.type === "EXPENSE" && <Button asChild variant="outline" disabled={disabled}><Link to={`/ledgers/${ledgerId}/transactions/${versionId}/edit`} onClick={e => {if(disabled)e.preventDefault();}}>编辑内容</Link></Button>}
+          {version.can_submit && <Button disabled={disabled} onClick={() => act("SUBMIT")}>提交审核</Button>}
+          {version.can_approve && <ConfirmAction title={`通过这笔${version.type === "EXPENSE" ? "支出" : "收入"}？`} description="通过后计入正式金额和成员余额，当前记录不能再直接修改。" confirmLabel="确认通过审核" onConfirm={() => act("APPROVE")} trigger={<Button disabled={disabled}>通过审核</Button>} />}
+        </div>
+        {(version.can_withdraw || version.can_reject) && <div className="grid gap-3"><Label htmlFor="transaction-reason">处理原因（撤回／驳回必填）</Label><Textarea id="transaction-reason" disabled={disabled} value={reason} onChange={e => setReason(e.target.value)} />
+          <div className="flex gap-3">{version.can_withdraw && <Button variant="outline" disabled={disabled} onClick={() => act("WITHDRAW")}>填写原因并撤回</Button>}{version.can_reject && <Button variant="outline" disabled={disabled} onClick={() => act("REJECT")}>填写原因并驳回</Button>}</div>
+        </div>}
+        {version.status === "APPROVED" && <p className="text-sm text-muted-foreground">本笔已审核，不能编辑、撤回或再次提交。</p>}
+      </section>
+    </>}
+  </div>;
+}
