@@ -1,6 +1,6 @@
 """Current ledger facts and the rules needed by first-entry commands."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from uuid import UUID, uuid4
 
@@ -32,12 +32,15 @@ class Membership:
     join_seq: int
     status: MembershipStatus
     roles: frozenset[MembershipRole]
+    row_revision: int = 1
 
     def __post_init__(self) -> None:
         if any(not isinstance(value, UUID) for value in (self.id, self.ledger_id, self.user_id)):
             raise ValueError("成员、账本和账号必须使用有效ID")
         if type(self.join_seq) is not int or self.join_seq < 1:
             raise ValueError("首次加入序号必须是正整数")
+        if type(self.row_revision) is not int or self.row_revision < 1:
+            raise ValueError("成员修订号必须是正整数")
         roles = frozenset(self.roles)
         if not isinstance(self.status, MembershipStatus) or any(
             not isinstance(role, MembershipRole) for role in roles
@@ -155,6 +158,54 @@ class Ledger:
         if member is None:
             raise PermissionError("账号没有本账本成员身份")
         return self.require_member(member.id)
+
+    def require_admin(self, user_id: UUID) -> Membership:
+        member = self.member_for_user(user_id)
+        if MembershipRole.ADMIN not in member.roles:
+            raise PermissionError("仅本账本管理员允许此操作")
+        return member
+
+    def join(self, user_id: UUID) -> Membership:
+        self.require_open()
+        previous = next((item for item in self.memberships if item.user_id == user_id), None)
+        if previous is not None:
+            if previous.status == MembershipStatus.ACTIVE:
+                return previous
+            return replace(
+                previous,
+                status=MembershipStatus.ACTIVE,
+                roles=frozenset({MembershipRole.MEMBER}),
+                row_revision=previous.row_revision + 1,
+            )
+        return Membership(
+            uuid4(),
+            self.id,
+            user_id,
+            max((item.join_seq for item in self.memberships), default=0) + 1,
+            MembershipStatus.ACTIVE,
+            frozenset({MembershipRole.MEMBER}),
+        )
+
+    def change_roles(
+        self, actor_user_id: UUID, membership_id: UUID, roles: frozenset[MembershipRole]
+    ) -> Membership:
+        self.require_open()
+        self.require_admin(actor_user_id)
+        member = self.require_member(membership_id)
+        updated = replace(member, roles=roles)
+        for protected in (MembershipRole.ADMIN, MembershipRole.REVIEWER):
+            if (
+                protected in member.roles
+                and protected not in updated.roles
+                and not any(
+                    item.id != member.id
+                    and item.status == MembershipStatus.ACTIVE
+                    and protected in item.roles
+                    for item in self.memberships
+                )
+            ):
+                raise ValueError("不能撤销最后一位管理员或审核员")
+        return replace(updated, row_revision=member.row_revision + (updated.roles != member.roles))
 
     def validate_content(self, content: TransactionContent) -> None:
         if not isinstance(content, TransactionContent):

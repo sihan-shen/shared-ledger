@@ -36,7 +36,12 @@ class PostgresTransactions:
             versions = connection.execute(
                 "SELECT version FROM ledger_schema ORDER BY version"
             ).fetchall()
-            scripts = ("001_initial.sql", "002_auth.sql", "003_ledger_opening.sql")
+            scripts = (
+                "001_initial.sql",
+                "002_auth.sql",
+                "003_ledger_opening.sql",
+                "004_members.sql",
+            )
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
             ) > len(scripts):

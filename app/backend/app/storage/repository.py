@@ -95,6 +95,7 @@ class LedgerRepository:
                     member["join_seq"],
                     MembershipStatus(member["status"]),
                     frozenset(roles.get(member["id"], ())),
+                    member["row_revision"],
                 )
                 for member in members
             ),

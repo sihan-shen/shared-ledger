@@ -92,6 +92,11 @@ class PostgresLedgers:
                     "INSERT INTO membership_roles VALUES (%s,%s)",
                     [(creator.id, role.value) for role in creator.roles],
                 )
+                cursor.execute(
+                    "INSERT INTO membership_periods (id,membership_id,joined_at) "
+                    "VALUES (%s,%s,CURRENT_TIMESTAMP)",
+                    (uuid4(), creator.id),
+                )
                 cursor.executemany(
                     "INSERT INTO categories (id,ledger_id,type,enabled,name) "
                     "VALUES (%s,%s,%s,%s,%s)",
