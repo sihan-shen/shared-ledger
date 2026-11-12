@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { errorMessage, type CategoryInfo, type ExpenseInput, type LedgerFigures, type LedgerInfo, type MemberInfo, type TransactionAction, type TransactionInfo } from "@/api/ledger-api";
 import { ConfirmAction } from "@/components/domain/confirm-action";
 import { ExpenseForm } from "@/components/domain/expense-form";
-import { TransactionRequestStatus } from "@/components/domain/transaction-request-status";
+import { PendingWriteStatus } from "@/components/domain/pending-write-status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -58,7 +58,8 @@ export function TransactionListPage() {
     {!data ? !error && <p role="status">正在读取记录…</p> : <>
       <section className="grid gap-4 rounded-md border bg-card p-5">
         <h2 className="section-title">{data.ledger.name} · 正式金额</h2>
-        <p className="text-xs text-muted-foreground">整个账本，仅计当前生效的已审核记录；不随下方记录范围变化。还款功能尚未接入。</p>
+        <Link to={`/ledgers/${ledgerId}/settlement`} className="text-sm text-primary underline">余额与还款 →</Link>
+        <p className="text-xs text-muted-foreground">整个账本，仅计当前生效的已审核记录；不随下方记录范围变化。净余额包含已确认还款；待确认还款不改变余额。</p>
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">{[["总支出",data.figures.expense_cents],["总收入",data.figures.income_cents],[`${data.figures.month} 支出`,data.figures.month_expense_cents]].map(([label,value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-2 text-lg font-semibold">{formatMoney(Number(value))}</dd></div>)}</dl>
         <ul className="grid gap-2 border-t pt-4 text-sm">{data.figures.members.map(member => <li key={member.membership_id} className="flex justify-between gap-3"><span>{nameOf(data.members,member.membership_id)} · 净余额</span><span>{formatMoney(member.balance_cents)}</span></li>)}</ul>
         <p className="text-xs text-muted-foreground">余额正数为应收，负数为应付。本月支出按发生日期和北京时间归属月份。</p>
@@ -87,7 +88,7 @@ export function ExpenseEntryPage() {
   return <section className="mx-auto grid max-w-xl gap-5 rounded-md border bg-card p-6">
     <Link to={`/ledgers/${ledgerId}/transactions${versionId ? `/${versionId}` : ""}`} className="text-sm text-primary underline underline-offset-4">← 返回记录</Link>
     <h1 className="page-title">{versionId ? "编辑未生效支出" : "记一笔支出"}</h1>
-    <TransactionRequestStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
+    <PendingWriteStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
     {error ? <><p role="alert" className="text-destructive">{error}</p><Button variant="outline" onClick={() => setRevision(n => n+1)}>重新读取</Button></>
       : !data ? <p role="status">正在读取录入选项…</p>
         : versionId && (!data.version?.can_edit || data.version.type !== "EXPENSE") ? <p>当前记录不能由你编辑，请返回详情检查状态。</p>
@@ -119,7 +120,7 @@ export function TransactionDetailPage() {
   return <div className="page-stack">
     <Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline underline-offset-4">← 收支与审核</Link>
     <h1 className="page-title">收支详情</h1>
-    <TransactionRequestStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
+    <PendingWriteStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {localError && <p role="alert" className="text-sm text-destructive">{localError}</p>}
     {error && <p role="alert" className="text-destructive">{error}</p>}

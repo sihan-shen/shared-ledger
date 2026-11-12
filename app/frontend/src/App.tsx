@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { AccountPage } from "@/pages/account-page";
 import { LedgerCreatePage, LedgerDetailPage, LedgerListPage } from "@/pages/ledger-pages";
 import { JoinPage, MembersPage } from "@/pages/member-pages";
+import { SettlementPage } from "@/pages/connected-settlement-page";
 import { ExpenseEntryPage, TransactionDetailPage, TransactionListPage } from "@/pages/transaction-pages";
 import { SessionProvider, useSession } from "@/state/session";
 
@@ -53,6 +54,7 @@ function ConnectedApp() {
             <Route path="/ledgers/new" element={<Protected><LedgerCreatePage /></Protected>} />
             <Route path="/ledgers/:ledgerId" element={<Protected><LedgerDetailPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/members" element={<Protected><MembersPage /></Protected>} />
+            <Route path="/ledgers/:ledgerId/settlement" element={<Protected><SettlementPage /></Protected>} />
             <Route path="/join/:invitationToken" element={<Protected><JoinPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions" element={<Protected><TransactionListPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions/new" element={<Protected><ExpenseEntryPage /></Protected>} />

@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 
-export function TransactionRequestStatus({ pending, busy, error, onRetry }: {
+export function PendingWriteStatus({ pending, busy, error, onRetry }: {
   pending: boolean; busy: boolean; error: string; onRetry: () => void;
 }) {
   return <>

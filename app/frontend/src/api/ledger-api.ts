@@ -102,6 +102,33 @@ export interface LedgerFigures {
   members: { membership_id: string; paid_expense_cents: number; expense_share_cents: number; received_income_cents: number; income_share_cents: number; balance_cents: number }[];
 }
 
+export interface SettlementMember {
+  id: string; display_name: string | null; status: "ACTIVE" | "LEFT"; eligible: boolean;
+  balance_cents?: string; pending_outgoing_cents?: string; pending_incoming_cents?: string;
+  available_pay_cents?: string; available_receive_cents?: string;
+}
+export interface SettlementInfo {
+  ledger_id: string; name: string; status: "ACTIVE" | "ARCHIVED";
+  membership_id: string; scope: "LEDGER" | "OWN_HISTORY"; can_register: boolean;
+  members: SettlementMember[];
+  payees: { id: string; display_name: string | null }[];
+  suggestions: { payer_id: string; payee_id: string; amount_cents: string }[];
+}
+export interface RepaymentInfo {
+  id: string; payer_id: string; payee_id: string; amount_cents: string;
+  status: "PENDING" | "CONFIRMED" | "REJECTED" | "CANCELLED";
+  row_revision: number; created_at: string; handled_at: string | null;
+  handled_by: string | null; reason: string | null;
+  cancellation_kind: "MANUAL" | "BALANCE_CHANGE" | null;
+  trigger: { operation_id: string; action: string; created_at: string } | null;
+  can_confirm: boolean; can_reject: boolean; can_cancel: boolean;
+}
+export interface RepaymentCommand {
+  key: string; action: "CREATE" | "CONFIRM" | "REJECT" | "CANCEL";
+  repayment_id?: string; payee_id?: string; amount_cents?: string;
+  expected_revision?: number; reason?: string;
+}
+
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string) {
     super(message);
@@ -190,6 +217,18 @@ export class LedgerApi {
   }
   transaction(ledgerId: string, id: string) { return this.request<TransactionInfo>(`/ledgers/${encodeURIComponent(ledgerId)}/transactions/${encodeURIComponent(id)}`); }
   figures(ledgerId: string) { return this.request<LedgerFigures>(`/ledgers/${encodeURIComponent(ledgerId)}/figures`); }
+  settlement(ledgerId: string) { return this.request<SettlementInfo>(`/ledgers/${encodeURIComponent(ledgerId)}/settlement`); }
+  repayments(ledgerId: string, view: string, offset = 0) {
+    return this.request<{ items: RepaymentInfo[]; next_offset: number | null }>(`/ledgers/${encodeURIComponent(ledgerId)}/repayments?view=${encodeURIComponent(view)}&offset=${offset}`);
+  }
+  writeRepayment(ledgerId: string, command: RepaymentCommand) {
+    const root = `/ledgers/${encodeURIComponent(ledgerId)}/repayments`;
+    const headers = { "Idempotency-Key": command.key };
+    if (command.action === "CREATE") return this.request<RepaymentInfo>(root,
+      { payee_id: command.payee_id, amount_cents: command.amount_cents }, headers);
+    return this.request<RepaymentInfo>(`${root}/${encodeURIComponent(command.repayment_id ?? "")}/${command.action.toLowerCase()}`,
+      { expected_revision: command.expected_revision, ...(command.reason === undefined ? {} : { reason: command.reason }) }, headers);
+  }
   writeTransaction(ledgerId: string, command: TransactionCommand) {
     const root = `/ledgers/${encodeURIComponent(ledgerId)}/transactions`;
     const target = `${root}/${encodeURIComponent(command.version_id ?? "")}`;

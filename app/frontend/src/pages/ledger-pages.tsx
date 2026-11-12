@@ -83,6 +83,7 @@ export function LedgerDetailPage() {
         <LedgerMetadata ledger={ledger} />
         <Button asChild variant="outline"><Link to={`/ledgers/${ledger.id}/members`}>查看成员与邀请</Link></Button>
         <Button asChild><Link to={`/ledgers/${ledger.id}/transactions`}>收支与审核</Link></Button>
+        <Button asChild variant="outline"><Link to={`/ledgers/${ledger.id}/settlement`}>余额与还款</Link></Button>
       </section> : <p role="status">正在读取账本…</p>}
   </div>;
 }
