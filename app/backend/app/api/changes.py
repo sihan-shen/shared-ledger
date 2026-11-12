@@ -1,0 +1,134 @@
+"""Correction requests use existing transaction input, session and idempotency contracts."""
+
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import Field
+
+from app.api.session import auth_store, session_token, verify_csrf
+from app.api.transactions import ReasonInput, RevisionInput, TransactionInput
+from app.application.auth import AuthenticationError, PasswordChangeRequired
+from app.domain.changes import ChangeConflict
+from app.storage.changes import PostgresChanges
+from app.storage.ledgers import LedgerUnavailable
+from app.storage.repository import RequestKeyConflict, RevisionConflict
+
+router = APIRouter(prefix="/api/ledgers/{ledger_id}", tags=["corrections"])
+
+
+def store(request: Request):
+    if request.app.state.changes is None:
+        raise HTTPException(503, {"code": "DATABASE_NOT_CONFIGURED", "message": "数据库尚未配置"})
+    try:
+        yield request.app.state.changes
+    except (AuthenticationError, PasswordChangeRequired):
+        raise
+    except LedgerUnavailable as error:
+        raise HTTPException(404, {"code": "NOT_FOUND", "message": str(error)}) from None
+    except RequestKeyConflict as error:
+        raise HTTPException(409, {"code": "IDEMPOTENCY_CONFLICT", "message": str(error)}) from None
+    except RevisionConflict as error:
+        raise HTTPException(409, {"code": "REVISION_CONFLICT", "message": str(error)}) from None
+    except ChangeConflict as error:
+        raise HTTPException(409, {"code": "STATE_CONFLICT", "message": str(error)}) from None
+    except PermissionError as error:
+        raise HTTPException(403, {"code": "FORBIDDEN", "message": str(error)}) from None
+    except ValueError as error:
+        raise HTTPException(422, {"code": "INVALID_CORRECTION", "message": str(error)}) from None
+
+
+Store = Annotated[PostgresChanges, Depends(store)]
+Key = Annotated[UUID, Header(alias="Idempotency-Key")]
+
+
+class ProposalInput(RevisionInput):
+    proposed: TransactionInput
+    reason: str = Field(min_length=1, max_length=200)
+
+
+class CreateInput(ProposalInput):
+    base_version_id: UUID
+
+
+def write(request, service, ledger_id, key, action, body, **target):
+    verify_csrf(request, auth_store(request))
+    data = body.model_dump(mode="json")
+    if "base_version_id" in data:
+        data["base_version_id"] = body.base_version_id
+    if "proposed" in data:
+        data["data"] = data.pop("proposed")
+    return service.execute(session_token(request), ledger_id, key, action, **target, **data)
+
+
+@router.post("/transactions/{transaction_id}/change-requests", status_code=201)
+def create(
+    ledger_id: UUID,
+    transaction_id: UUID,
+    body: CreateInput,
+    request: Request,
+    service: Store,
+    key: Key,
+):
+    return write(request, service, ledger_id, key, "CREATE", body, transaction_id=transaction_id)
+
+
+@router.patch("/change-requests/{request_id}")
+def edit(
+    ledger_id: UUID,
+    request_id: UUID,
+    body: ProposalInput,
+    request: Request,
+    service: Store,
+    key: Key,
+):
+    return write(request, service, ledger_id, key, "EDIT", body, request_id=request_id)
+
+
+@router.post("/change-requests/{request_id}/approve")
+def approve(
+    ledger_id: UUID,
+    request_id: UUID,
+    body: RevisionInput,
+    request: Request,
+    service: Store,
+    key: Key,
+):
+    return write(request, service, ledger_id, key, "APPROVE", body, request_id=request_id)
+
+
+@router.post("/change-requests/{request_id}/reject")
+def reject(
+    ledger_id: UUID, request_id: UUID, body: ReasonInput, request: Request, service: Store, key: Key
+):
+    return write(request, service, ledger_id, key, "REJECT", body, request_id=request_id)
+
+
+@router.post("/change-requests/{request_id}/withdraw")
+def withdraw(
+    ledger_id: UUID,
+    request_id: UUID,
+    body: RevisionInput,
+    request: Request,
+    service: Store,
+    key: Key,
+):
+    return write(request, service, ledger_id, key, "WITHDRAW", body, request_id=request_id)
+
+
+@router.get("/change-requests/{request_id}")
+def detail(ledger_id: UUID, request_id: UUID, request: Request, service: Store):
+    return service.get(session_token(request), ledger_id, request_id)
+
+
+@router.get("/change-requests")
+def listing(
+    ledger_id: UUID,
+    request: Request,
+    service: Store,
+    view: Literal["all", "mine", "pending"] = "all",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    transaction_id: UUID | None = None,
+):
+    return service.list(session_token(request), ledger_id, view, offset, limit, transaction_id)

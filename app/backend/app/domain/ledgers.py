@@ -178,7 +178,7 @@ class Ledger:
         ):
             return False
         return (
-            version.status == TransactionStatus.APPROVED
+            version.status in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
             or actor.id == version.entered_by_membership_id
             or MembershipRole.ADMIN in actor.roles
             or (
@@ -239,3 +239,56 @@ class Ledger:
         category = next((item for item in self.categories if item.id == content.category_id), None)
         if category is None or not category.enabled or category.type != content.type:
             raise ValueError("分类必须属于本账本、已启用且与收支类型一致")
+
+    def validate_correction(self, content, base, removed_relations):
+        content.validate()
+        if content.type != base.type:
+            raise ValueError("更正不能改变收入／支出类型")
+        base_relations = {(base.cash_actor_membership_id, "CASH")} | {
+            (s.member_id, "SHARE") for s in base.allocation_plan.shares
+        }
+        relations = {(content.cash_actor_membership_id, "CASH")} | {
+            (s.member_id, "SHARE") for s in content.allocation_plan.shares
+        }
+        members = {m.id: m for m in self.memberships}
+        for relation in relations:
+            member = members.get(relation[0])
+            if member is None:
+                raise PermissionError("更正成员必须属于本账本")
+            if member.status == MembershipStatus.LEFT and (
+                relation not in base_relations or relation in removed_relations
+            ):
+                raise ValueError("不能新增或重新选择已移除的退出成员关系")
+        category = next((c for c in self.categories if c.id == content.category_id), None)
+        if (
+            category is None
+            or category.type != content.type
+            or (not category.enabled and category.id != base.category_id)
+        ):
+            raise ValueError("更正只能保留原分类或选择同类型启用分类")
+
+    def require_correction_applicant(self, user_id, creator_id):
+        actor = self.member_for_user(user_id)
+        if actor.id != creator_id and MembershipRole.ADMIN not in actor.roles:
+            raise PermissionError("只有原收支创建者或管理员可发起更正")
+        return actor
+
+    def require_correction_reviewer(self, user_id, applicant_id, base_entrant_id):
+        actor = self.member_for_user(user_id)
+        actor.require_reviewer()
+        if actor.id in (applicant_id, base_entrant_id):
+            raise PermissionError("审核人不能是申请人或依据版本录入人")
+        return actor
+
+    def correction_removals(self, base, previous, proposed, stored):
+        from app.domain.changes import relations
+
+        active = {m.id for m in self.memberships if m.status == MembershipStatus.ACTIVE}
+        left = {m.id for m in self.memberships if m.status == MembershipStatus.LEFT}
+        # Rejoining permits selection again. Removal while active becomes binding if
+        # that member has since left; permissions are always based on current facts.
+        removed = {r for r in stored if r[0] not in active}
+        removed |= {r for r in relations(base) - relations(previous) if r[0] in left}
+        self.validate_correction(proposed, base, removed)
+        removed |= {r for r in relations(base) - relations(proposed) if r[0] in left}
+        return frozenset(removed)

@@ -1,5 +1,6 @@
 """SQL mapping for current ledger facts, saved versions and their audit records."""
 
+from datetime import date
 from uuid import UUID, uuid4
 
 from psycopg import Connection
@@ -29,6 +30,22 @@ class RevisionConflict(ValueError):
 
 class RequestKeyConflict(RevisionConflict):
     """A request key is already bound to different content."""
+
+
+def active_ledger_context(connection, auth, token, ledger_id):
+    from app.storage.ledgers import LedgerUnavailable
+
+    if auth is None:
+        raise RuntimeError("认证未配置")
+    principal = auth.session_in(connection, token, lock_user=True)
+    try:
+        ledger = LedgerRepository(connection).load_locked(ledger_id)
+        actor = ledger.member_for_user(principal.user_id)
+        if ledger.status.value == "DELETED":
+            raise PermissionError
+    except PermissionError:
+        raise LedgerUnavailable("账本不存在或不可访问") from None
+    return ledger, actor
 
 
 def version_record(version: TransactionVersion) -> dict:
@@ -168,18 +185,28 @@ class VersionRepository:
         if version.status != TransactionStatus.DRAFT or version.row_revision != 1:
             raise ValueError("只能新建初始草稿")
         self.connection.execute(
-            "INSERT INTO transactions (id,ledger_id,created_at) VALUES (%s,%s,clock_timestamp())",
-            (version.id, version.ledger_id),
+            "INSERT INTO transactions (id,ledger_id,created_at,created_by_membership_id) "
+            "VALUES (%s,%s,clock_timestamp(),%s)",
+            (version.id, version.ledger_id, version.entered_by_membership_id),
         )
+        self._insert_version(version, version.id, 1)
+
+    def insert_correction(self, version, transaction_id, version_no):
+        if version.status != TransactionStatus.APPROVED or version_no < 2:
+            raise ValueError("更正必须生成下一已审核版本")
+        self._insert_version(version, transaction_id, version_no)
+
+    def _insert_version(self, version, transaction_id, version_no):
         self.connection.execute(
             "INSERT INTO transaction_versions "
-            "(id, ledger_id, entered_by_membership_id, type, amount_cents, occurred_on, "
-            "category_id, cash_actor_membership_id, note, status, row_revision, transaction_id) "
-            "VALUES "
-            "(%(id)s, %(ledger_id)s, %(entered_by_membership_id)s, %(type)s, %(amount_cents)s, "
-            "%(occurred_on)s, %(category_id)s, %(cash_actor_membership_id)s, %(note)s, "
-            "%(status)s, %(row_revision)s, %(id)s)",
-            version_record(version),
+            "(id,ledger_id,entered_by_membership_id,type,amount_cents,occurred_on,"
+            "category_id,cash_actor_membership_id,note,status,row_revision,transaction_id,"
+            "version_no,created_at,reviewed_by_membership_id) VALUES "
+            "(%(id)s,%(ledger_id)s,%(entered_by_membership_id)s,%(type)s,%(amount_cents)s,"
+            "%(occurred_on)s,%(category_id)s,%(cash_actor_membership_id)s,%(note)s,%(status)s,"
+            "%(row_revision)s,%(transaction_id)s,%(version_no)s,clock_timestamp(),"
+            "%(reviewed_by_membership_id)s)",
+            {**version_record(version), "transaction_id": transaction_id, "version_no": version_no},
         )
         self._write_allocations(version)
 
@@ -238,3 +265,112 @@ class VersionRepository:
             ),
         )
         return operation_id
+
+
+def transaction_content(ledger, data, base=None):
+    shares = data["shares"]
+    ids = [UUID(item["membership_id"]) for item in shares]
+    if len(ids) != len(set(ids)):
+        raise ValueError("同一承担人不能重复")
+    if data["allocation_mode"] == "EQUAL":
+        if any(item["amount_cents"] is not None for item in shares):
+            raise ValueError("平均分摊不能指定个人金额")
+        members = {m.id: m for m in ledger.memberships}
+        if any(mid not in members for mid in ids):
+            raise PermissionError("成员必须属于本账本")
+        if base is None:
+            for mid in ids:
+                ledger.require_member(mid)
+        plan = AllocationPlan.equally(
+            data["amount_cents"], {mid: members[mid].join_seq for mid in ids}
+        )
+    else:
+        plan = AllocationPlan(
+            data["amount_cents"],
+            tuple(
+                Allocation(mid, item["amount_cents"]) for mid, item in zip(ids, shares, strict=True)
+            ),
+        )
+    return TransactionContent(
+        TransactionType(data.get("type", "EXPENSE")),
+        date.fromisoformat(data["occurred_on"]),
+        UUID(data["category_id"]),
+        UUID(data["cash_actor_membership_id"]),
+        plan,
+        data["note"],
+    )
+
+
+def version_info(connection, ledger, actor, version):
+    row = connection.execute(
+        "SELECT v.transaction_id,v.version_no,v.created_at,t.current_version_id, "
+        "t.created_by_membership_id,t.created_at "
+        "FROM transaction_versions v JOIN transactions t ON t.id=v.transaction_id "
+        "WHERE v.id=%s",
+        (version.id,),
+    ).fetchone()
+    pending_change = connection.execute(
+        "SELECT id,applicant_id FROM change_requests WHERE transaction_id=%s AND status='PENDING'",
+        (row[0],),
+    ).fetchone()
+    writable = ledger.status.value == "ACTIVE"
+    owner = actor.id == version.entered_by_membership_id
+    editable = (
+        writable
+        and owner
+        and version.status
+        in (TransactionStatus.DRAFT, TransactionStatus.REJECTED, TransactionStatus.WITHDRAWN)
+    )
+    pending = writable and version.status == TransactionStatus.PENDING
+    reviewer = MembershipRole.REVIEWER in actor.roles and not owner
+    reviewed_at = None
+    voided_by, voided_at = None, None
+    if version.status == TransactionStatus.VOID:
+        voided_by, voided_at = connection.execute(
+            "SELECT actor_membership_id,created_at FROM audit_logs "
+            "WHERE object_version_id=%s AND action='VOID' ORDER BY created_at DESC LIMIT 1",
+            (version.id,),
+        ).fetchone()
+    if version.reviewed_by_membership_id is not None:
+        reviewed_at = connection.execute(
+            "SELECT max(created_at) FROM audit_logs WHERE object_version_id=%s AND action=ANY(%s)",
+            (
+                version.id,
+                ["APPROVE", "APPROVE_CHANGE"]
+                if version.status in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
+                else ["REJECT"],
+            ),
+        ).fetchone()[0]
+    return {
+        **audit_snapshot(version),
+        "transaction_id": row[0],
+        "version_no": row[1],
+        "created_at": row[2],
+        "transaction_created_at": row[5],
+        "created_by_membership_id": row[4],
+        "current_version_id": row[3],
+        "pending_change_request_id": pending_change[0]
+        if pending_change
+        and (
+            actor.id in (pending_change[1], row[4])
+            or actor.roles & {MembershipRole.ADMIN, MembershipRole.REVIEWER}
+        )
+        else None,
+        "can_request_correction": writable
+        and not pending_change
+        and row[3] == version.id
+        and (actor.id == row[4] or MembershipRole.ADMIN in actor.roles),
+        "reviewed_at": reviewed_at,
+        "voided_by_membership_id": voided_by,
+        "voided_at": voided_at,
+        "effective": row[3] == version.id,
+        "can_edit": editable,
+        "can_submit": editable,
+        "can_withdraw": pending and owner,
+        "can_approve": pending and reviewer,
+        "can_reject": pending and reviewer,
+        "can_void": writable
+        and (owner or MembershipRole.ADMIN in actor.roles)
+        and version.status
+        in (TransactionStatus.DRAFT, TransactionStatus.REJECTED, TransactionStatus.WITHDRAWN),
+    }

@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import date
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -11,12 +10,9 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.application.transactions import TransactionService
-from app.domain.allocations import Allocation, AllocationPlan
 from app.domain.ledgers import MembershipRole
 from app.domain.transactions import (
     TransactionContent,
-    TransactionStatus,
-    TransactionType,
     TransactionVersion,
 )
 from app.storage.accounting import AccountingRepository
@@ -27,7 +23,10 @@ from app.storage.repository import (
     RequestKeyConflict,
     RevisionConflict,
     VersionRepository,
+    active_ledger_context,
     audit_snapshot,
+    transaction_content,
+    version_info,
 )
 
 
@@ -59,6 +58,7 @@ class PostgresTransactions:
                 "006_repayments.sql",
                 "007_income_category.sql",
                 "008_void_unapproved.sql",
+                "009_corrections.sql",
             )
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
@@ -200,17 +200,7 @@ class PostgresTransactions:
         return version, operation_id
 
     def _context(self, connection, token, ledger_id):
-        if self._auth is None:
-            raise RuntimeError("认证未配置")
-        principal = self._auth.session_in(connection, token, lock_user=True)
-        try:
-            ledger = LedgerRepository(connection).load_locked(ledger_id)
-            actor = ledger.member_for_user(principal.user_id)
-            if ledger.status.value == "DELETED":
-                raise PermissionError
-        except PermissionError:
-            raise LedgerUnavailable("账本不存在或不可访问") from None
-        return ledger, actor
+        return active_ledger_context(connection, self._auth, token, ledger_id)
 
     @staticmethod
     def _visible(connection, ledger, actor, version_id):
@@ -232,35 +222,6 @@ class PostgresTransactions:
                 raise PermissionError("不能审核自己录入的版本")
         elif actor.id != version.entered_by_membership_id:
             raise PermissionError("只有版本录入人可以执行此操作")
-
-    @staticmethod
-    def _content(ledger, data):
-        shares = data["shares"]
-        ids = [UUID(item["membership_id"]) for item in shares]
-        if len(ids) != len(set(ids)):
-            raise ValueError("同一承担人不能重复")
-        if data["allocation_mode"] == "EQUAL":
-            if any(item["amount_cents"] is not None for item in shares):
-                raise ValueError("平均分摊不能指定个人金额")
-            plan = AllocationPlan.equally(
-                data["amount_cents"], {mid: ledger.require_member(mid).join_seq for mid in ids}
-            )
-        else:
-            plan = AllocationPlan(
-                data["amount_cents"],
-                tuple(
-                    Allocation(mid, item["amount_cents"])
-                    for mid, item in zip(ids, shares, strict=True)
-                ),
-            )
-        return TransactionContent(
-            TransactionType(data.get("type", "EXPENSE")),
-            date.fromisoformat(data["occurred_on"]),
-            UUID(data["category_id"]),
-            UUID(data["cash_actor_membership_id"]),
-            plan,
-            data["note"],
-        )
 
     def execute(
         self,
@@ -317,17 +278,17 @@ class PostgresTransactions:
                 version = self._visible(connection, ledger, actor, previous["version_id"])
                 self._authorize(actor, version, action)
                 return {
-                    **self._info(connection, ledger, actor, version),
+                    **version_info(connection, ledger, actor, version),
                     "operation_id": previous["operation_id"],
                 }
             if action == "CREATE_DRAFT":
                 version, operation_id = self._new(
-                    connection, ledger, uuid4(), actor.user_id, self._content(ledger, data)
+                    connection, ledger, uuid4(), actor.user_id, transaction_content(ledger, data)
                 )
             else:
                 version = self._visible(connection, ledger, actor, version_id)
                 self._authorize(actor, version, action)
-                content = self._content(ledger, data) if action == "EDIT" else None
+                content = transaction_content(ledger, data) if action == "EDIT" else None
 
                 def change(service, saved):
                     if action == "EDIT":
@@ -350,66 +311,15 @@ class PostgresTransactions:
                 "INSERT INTO transaction_requests VALUES (%s,%s,%s,%s,%s,%s)",
                 (actor.user_id, ledger_id, key, Jsonb(command), version.id, operation_id),
             )
-            return {**self._info(connection, ledger, actor, version), "operation_id": operation_id}
-
-    @staticmethod
-    def _info(connection, ledger, actor, version):
-        row = connection.execute(
-            "SELECT v.transaction_id,v.version_no,t.created_at,t.current_version_id "
-            "FROM transaction_versions v JOIN transactions t ON t.id=v.transaction_id "
-            "WHERE v.id=%s",
-            (version.id,),
-        ).fetchone()
-        writable = ledger.status.value == "ACTIVE"
-        owner = actor.id == version.entered_by_membership_id
-        editable = (
-            writable
-            and owner
-            and version.status
-            in (TransactionStatus.DRAFT, TransactionStatus.REJECTED, TransactionStatus.WITHDRAWN)
-        )
-        pending = writable and version.status == TransactionStatus.PENDING
-        reviewer = MembershipRole.REVIEWER in actor.roles and not owner
-        reviewed_at = None
-        voided_by, voided_at = None, None
-        if version.status == TransactionStatus.VOID:
-            voided_by, voided_at = connection.execute(
-                "SELECT actor_membership_id,created_at FROM audit_logs "
-                "WHERE object_version_id=%s AND action='VOID' ORDER BY created_at DESC LIMIT 1",
-                (version.id,),
-            ).fetchone()
-        if version.reviewed_by_membership_id is not None:
-            reviewed_at = connection.execute(
-                "SELECT max(created_at) FROM audit_logs WHERE object_version_id=%s AND action=%s",
-                (
-                    version.id,
-                    "APPROVE" if version.status == TransactionStatus.APPROVED else "REJECT",
-                ),
-            ).fetchone()[0]
-        return {
-            **audit_snapshot(version),
-            "transaction_id": row[0],
-            "version_no": row[1],
-            "created_at": row[2],
-            "reviewed_at": reviewed_at,
-            "voided_by_membership_id": voided_by,
-            "voided_at": voided_at,
-            "effective": row[3] == version.id,
-            "can_edit": editable,
-            "can_submit": editable,
-            "can_withdraw": pending and owner,
-            "can_approve": pending and reviewer,
-            "can_reject": pending and reviewer,
-            "can_void": writable
-            and (owner or MembershipRole.ADMIN in actor.roles)
-            and version.status
-            in (TransactionStatus.DRAFT, TransactionStatus.REJECTED, TransactionStatus.WITHDRAWN),
-        }
+            return {
+                **version_info(connection, ledger, actor, version),
+                "operation_id": operation_id,
+            }
 
     def get(self, token: str, ledger_id: UUID, version_id: UUID) -> dict:
         with psycopg.connect(self._dsn) as connection:
             ledger, actor = self._context(connection, token, ledger_id)
-            return self._info(
+            return version_info(
                 connection, ledger, actor, self._visible(connection, ledger, actor, version_id)
             )
 
@@ -422,7 +332,7 @@ class PostgresTransactions:
                 actor.require_reviewer()
             where = {
                 "approved": "t.current_version_id=v.id",
-                "mine": "v.entered_by_membership_id=%s",
+                "mine": "t.created_by_membership_id=%s",
                 "pending": "v.status='PENDING' AND v.entered_by_membership_id<>%s",
                 "all": "TRUE",
             }[view]
@@ -431,8 +341,10 @@ class PostgresTransactions:
                 params.append(actor.id)
             rows = connection.execute(
                 "SELECT v.id FROM transaction_versions v "
-                "JOIN transactions t ON t.id=v.transaction_id "
-                "WHERE v.ledger_id=%s AND (v.status='APPROVED' OR v.entered_by_membership_id=%s "
+                "JOIN transactions t ON t.id=v.transaction_id AND "
+                "v.id=COALESCE(t.current_version_id,t.id) "
+                "WHERE v.ledger_id=%s AND (v.status IN "
+                "('APPROVED','SUPERSEDED') OR v.entered_by_membership_id=%s "
                 "OR %s OR (%s AND COALESCE(v.voided_from_status,v.status)<>'DRAFT')) AND "
                 + where
                 + " ORDER BY v.occurred_on DESC,t.created_at DESC NULLS LAST,v.id "
@@ -441,7 +353,7 @@ class PostgresTransactions:
             ).fetchall()
             return {
                 "items": [
-                    self._info(
+                    version_info(
                         connection, ledger, actor, self._visible(connection, ledger, actor, row[0])
                     )
                     for row in rows[:limit]
@@ -460,4 +372,22 @@ class PostgresTransactions:
                 "members": [
                     {**asdict(m), "balance_cents": m.balance_cents} for m in figures.members
                 ],
+            }
+
+    def history(self, token, ledger_id, version_id):
+        with psycopg.connect(self._dsn) as connection:
+            ledger, actor = self._context(connection, token, ledger_id)
+            self._visible(connection, ledger, actor, version_id)
+            rows = connection.execute(
+                "SELECT id FROM transaction_versions WHERE transaction_id="
+                "(SELECT transaction_id FROM transaction_versions WHERE id=%s) ORDER BY version_no",
+                (version_id,),
+            ).fetchall()
+            return {
+                "items": [
+                    version_info(
+                        connection, ledger, actor, self._visible(connection, ledger, actor, row[0])
+                    )
+                    for row in rows
+                ]
             }

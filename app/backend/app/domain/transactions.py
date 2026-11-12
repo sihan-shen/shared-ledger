@@ -21,6 +21,7 @@ class TransactionStatus(StrEnum):
     REJECTED = "REJECTED"
     WITHDRAWN = "WITHDRAWN"
     VOID = "VOID"
+    SUPERSEDED = "SUPERSEDED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +116,7 @@ class TransactionVersion:
             raise ValueError("只有作废记录可以携带作废前状态")
         if (voided_from_status or status) in (
             TransactionStatus.APPROVED,
+            TransactionStatus.SUPERSEDED,
             TransactionStatus.REJECTED,
         ):
             version._require_reviewer(reviewed_by_membership_id)
@@ -222,6 +224,24 @@ class TransactionVersion:
         self._voided_from_status = self._status
         self._transition(
             TransactionStatus.VOID, reviewer_id=self._reviewed_by_membership_id, reason=reason
+        )
+
+    def supersede(self) -> None:
+        """The application replaces the effective pointer in the same transaction."""
+        if self._status != TransactionStatus.APPROVED:
+            raise ValueError("只有当前已审核版本可以被更正替代")
+        self._transition(TransactionStatus.SUPERSEDED, reviewer_id=self._reviewed_by_membership_id)
+
+    @classmethod
+    def approved_correction(cls, id, applicant_id, content, *, ledger_id, reviewer_id):
+        return cls.restore(
+            id,
+            applicant_id,
+            content,
+            ledger_id=ledger_id,
+            status=TransactionStatus.APPROVED,
+            row_revision=1,
+            reviewed_by_membership_id=reviewer_id,
         )
 
     def _require_owner(self, actor_id: UUID) -> None:

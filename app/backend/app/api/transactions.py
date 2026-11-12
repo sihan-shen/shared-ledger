@@ -184,3 +184,8 @@ def void(
 @router.get("/figures")
 def figures(ledger_id: UUID, request: Request, service: Store):
     return service.figures(session_token(request), ledger_id)
+
+
+@router.get("/transactions/{version_id}/versions")
+def history(ledger_id: UUID, version_id: UUID, request: Request, service: Store):
+    return service.history(session_token(request), ledger_id, version_id)
