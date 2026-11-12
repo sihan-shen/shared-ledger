@@ -13,7 +13,11 @@ from app.storage.repository import RevisionConflict
 
 def repayment_snapshot(repayment: Repayment) -> dict:
     return {
-        key: str(value) if isinstance(value, (UUID, datetime)) else value
+        key: value.isoformat()
+        if isinstance(value, datetime)
+        else str(value)
+        if isinstance(value, UUID)
+        else value
         for key, value in asdict(repayment).items()
     }
 
