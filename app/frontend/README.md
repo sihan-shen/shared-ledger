@@ -1,6 +1,6 @@
 # 独立前端工程
 
-复用实验二React原型，保留原有HashRouter路由、SDS主题和内存演示状态。默认入口已接入真实账号、账本、成员邀请／角色、支出审核和余额／线下还款API；原内存演示位于#/prototype等独立入口。真实还款页为src/pages/connected-settlement-page.tsx，#/settlement仍为原型。
+复用实验二React原型，保留原有HashRouter路由、SDS主题和内存演示状态。默认入口已接入真实账号、账本、成员邀请／角色、收支审核和余额／线下还款API；原内存演示位于#/prototype等独立入口。真实还款页为src/pages/connected-settlement-page.tsx，#/settlement仍为原型。
 
 ```bash
 npm ci --ignore-scripts
