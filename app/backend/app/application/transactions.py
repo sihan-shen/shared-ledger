@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from uuid import UUID
 
-from app.domain.ledgers import Ledger, Membership
+from app.domain.ledgers import Ledger, Membership, MembershipRole
 from app.domain.transactions import TransactionContent, TransactionVersion
 
 
@@ -50,6 +50,10 @@ class TransactionService:
         _, actor = self._context(version.ledger_id, user_id)
         actor.require_reviewer()
         version.reject(actor.id, reason)
+
+    def void(self, version: TransactionVersion, user_id: UUID, reason: str) -> None:
+        _, actor = self._context(version.ledger_id, user_id)
+        version.void(actor.id, reason, is_admin=MembershipRole.ADMIN in actor.roles)
 
     def _context(self, ledger_id: UUID, user_id: UUID) -> tuple[Ledger, Membership]:
         if not isinstance(ledger_id, UUID) or not isinstance(user_id, UUID):

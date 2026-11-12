@@ -20,6 +20,7 @@ class TransactionStatus(StrEnum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     WITHDRAWN = "WITHDRAWN"
+    VOID = "VOID"
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +82,7 @@ class TransactionVersion:
         self._row_revision = 1
         self._reviewed_by_membership_id: UUID | None = None
         self._reason: str | None = None
+        self._voided_from_status: TransactionStatus | None = None
 
     @classmethod
     def restore(
@@ -94,6 +96,7 @@ class TransactionVersion:
         row_revision: int,
         reviewed_by_membership_id: UUID | None = None,
         reason: str | None = None,
+        voided_from_status: TransactionStatus | None = None,
     ) -> "TransactionVersion":
         """Reconstitute validated saved state without replaying business commands."""
         if not isinstance(status, TransactionStatus):
@@ -101,18 +104,37 @@ class TransactionVersion:
         if type(row_revision) is not int or row_revision < 1:
             raise ValueError("修订号必须是正整数")
         version = cls(id, entered_by_membership_id, content, ledger_id=ledger_id)
-        if status in (TransactionStatus.APPROVED, TransactionStatus.REJECTED):
+        if status == TransactionStatus.VOID:
+            if not isinstance(voided_from_status, TransactionStatus) or voided_from_status not in (
+                TransactionStatus.DRAFT,
+                TransactionStatus.REJECTED,
+                TransactionStatus.WITHDRAWN,
+            ):
+                raise ValueError("未生效作废必须保留合法的原状态")
+        elif voided_from_status is not None:
+            raise ValueError("只有作废记录可以携带作废前状态")
+        if (voided_from_status or status) in (
+            TransactionStatus.APPROVED,
+            TransactionStatus.REJECTED,
+        ):
             version._require_reviewer(reviewed_by_membership_id)
         elif reviewed_by_membership_id is not None:
             raise ValueError("未审核状态不能有审核人")
-        if status in (TransactionStatus.REJECTED, TransactionStatus.WITHDRAWN):
+        if status in (
+            TransactionStatus.REJECTED,
+            TransactionStatus.WITHDRAWN,
+            TransactionStatus.VOID,
+        ):
             reason = version._required_reason(reason)
+            if status == TransactionStatus.VOID and len(reason) > 200:
+                raise ValueError("作废原因最多200字")
         elif reason is not None:
             raise ValueError("当前状态不能有驳回或撤回原因")
         version._status = status
         version._row_revision = row_revision
         version._reviewed_by_membership_id = reviewed_by_membership_id
         version._reason = reason
+        version._voided_from_status = voided_from_status
         return version
 
     @property
@@ -146,6 +168,10 @@ class TransactionVersion:
     @property
     def reason(self) -> str | None:
         return self._reason
+
+    @property
+    def voided_from_status(self) -> TransactionStatus | None:
+        return self._voided_from_status
 
     def edit(self, actor_id: UUID, content: TransactionContent) -> None:
         self._require_owner(actor_id)
@@ -181,6 +207,21 @@ class TransactionVersion:
             TransactionStatus.REJECTED,
             reviewer_id=reviewer_id,
             reason=self._required_reason(reason),
+        )
+
+    def void(self, actor_id: UUID, reason: str, *, is_admin: bool = False) -> None:
+        """The application supplies current admin authority; clients cannot supply this flag."""
+        if not isinstance(actor_id, UUID):
+            raise ValueError("作废人必须使用成员身份ID")
+        if is_admin is not True:
+            self._require_owner(actor_id)
+        self._require_editable()
+        reason = self._required_reason(reason)
+        if len(reason) > 200:
+            raise ValueError("作废原因最多200字")
+        self._voided_from_status = self._status
+        self._transition(
+            TransactionStatus.VOID, reviewer_id=self._reviewed_by_membership_id, reason=reason
         )
 
     def _require_owner(self, actor_id: UUID) -> None:

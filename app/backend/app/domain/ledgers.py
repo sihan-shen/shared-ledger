@@ -182,7 +182,8 @@ class Ledger:
             or actor.id == version.entered_by_membership_id
             or MembershipRole.ADMIN in actor.roles
             or (
-                MembershipRole.REVIEWER in actor.roles and version.status != TransactionStatus.DRAFT
+                MembershipRole.REVIEWER in actor.roles
+                and (version.voided_from_status or version.status) != TransactionStatus.DRAFT
             )
         )
 

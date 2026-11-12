@@ -58,6 +58,7 @@ class PostgresTransactions:
                 "005_first_approval.sql",
                 "006_repayments.sql",
                 "007_income_category.sql",
+                "008_void_unapproved.sql",
             )
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
@@ -223,6 +224,8 @@ class PostgresTransactions:
 
     @staticmethod
     def _authorize(actor, version, action):
+        if action == "VOID" and MembershipRole.ADMIN in actor.roles:
+            return
         if action in ("APPROVE", "REJECT"):
             actor.require_reviewer()
             if actor.id == version.entered_by_membership_id:
@@ -271,7 +274,15 @@ class PostgresTransactions:
         expected_revision: int | None = None,
         reason: str | None = None,
     ) -> dict:
-        if action not in ("CREATE_DRAFT", "EDIT", "SUBMIT", "WITHDRAW", "APPROVE", "REJECT"):
+        if action not in (
+            "CREATE_DRAFT",
+            "EDIT",
+            "SUBMIT",
+            "WITHDRAW",
+            "APPROVE",
+            "REJECT",
+            "VOID",
+        ):
             raise ValueError("未知操作")
         if data is not None:
             data = {
@@ -327,8 +338,10 @@ class PostgresTransactions:
                         service.withdraw(saved, actor.user_id, reason)
                     elif action == "APPROVE":
                         service.approve(saved, actor.user_id)
-                    else:
+                    elif action == "REJECT":
                         service.reject(saved, actor.user_id, reason)
+                    else:
+                        service.void(saved, actor.user_id, reason)
 
                 version, operation_id = self._modify(
                     connection, ledger, version_id, actor.user_id, expected_revision, action, change
@@ -358,6 +371,13 @@ class PostgresTransactions:
         pending = writable and version.status == TransactionStatus.PENDING
         reviewer = MembershipRole.REVIEWER in actor.roles and not owner
         reviewed_at = None
+        voided_by, voided_at = None, None
+        if version.status == TransactionStatus.VOID:
+            voided_by, voided_at = connection.execute(
+                "SELECT actor_membership_id,created_at FROM audit_logs "
+                "WHERE object_version_id=%s AND action='VOID' ORDER BY created_at DESC LIMIT 1",
+                (version.id,),
+            ).fetchone()
         if version.reviewed_by_membership_id is not None:
             reviewed_at = connection.execute(
                 "SELECT max(created_at) FROM audit_logs WHERE object_version_id=%s AND action=%s",
@@ -372,12 +392,18 @@ class PostgresTransactions:
             "version_no": row[1],
             "created_at": row[2],
             "reviewed_at": reviewed_at,
+            "voided_by_membership_id": voided_by,
+            "voided_at": voided_at,
             "effective": row[3] == version.id,
             "can_edit": editable,
             "can_submit": editable,
             "can_withdraw": pending and owner,
             "can_approve": pending and reviewer,
             "can_reject": pending and reviewer,
+            "can_void": writable
+            and (owner or MembershipRole.ADMIN in actor.roles)
+            and version.status
+            in (TransactionStatus.DRAFT, TransactionStatus.REJECTED, TransactionStatus.WITHDRAWN),
         }
 
     def get(self, token: str, ledger_id: UUID, version_id: UUID) -> dict:
@@ -407,7 +433,7 @@ class PostgresTransactions:
                 "SELECT v.id FROM transaction_versions v "
                 "JOIN transactions t ON t.id=v.transaction_id "
                 "WHERE v.ledger_id=%s AND (v.status='APPROVED' OR v.entered_by_membership_id=%s "
-                "OR %s OR (%s AND v.status<>'DRAFT')) AND "
+                "OR %s OR (%s AND COALESCE(v.voided_from_status,v.status)<>'DRAFT')) AND "
                 + where
                 + " ORDER BY v.occurred_on DESC,t.created_at DESC NULLS LAST,v.id "
                 "LIMIT %s OFFSET %s",

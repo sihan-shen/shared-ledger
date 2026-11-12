@@ -172,6 +172,15 @@ def detail(ledger_id: UUID, version_id: UUID, request: Request, service: Store):
     return service.get(session_token(request), ledger_id, version_id)
 
 
+@router.post("/transactions/{version_id}/void")
+def void(
+    ledger_id: UUID, version_id: UUID, body: ReasonInput, request: Request, service: Store, key: Key
+):
+    return write(
+        request, service, ledger_id, key, "VOID", version_id=version_id, **body.model_dump()
+    )
+
+
 @router.get("/figures")
 def figures(ledger_id: UUID, request: Request, service: Store):
     return service.figures(session_token(request), ledger_id)

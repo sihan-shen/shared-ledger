@@ -47,6 +47,9 @@ def version_record(version: TransactionVersion) -> dict:
         "row_revision": version.row_revision,
         "reviewed_by_membership_id": version.reviewed_by_membership_id,
         "reason": version.reason,
+        "voided_from_status": version.voided_from_status.value
+        if version.voided_from_status
+        else None,
     }
 
 
@@ -156,6 +159,9 @@ class VersionRepository:
             row_revision=row["row_revision"],
             reviewed_by_membership_id=row["reviewed_by_membership_id"],
             reason=row["reason"],
+            voided_from_status=TransactionStatus(row["voided_from_status"])
+            if row["voided_from_status"]
+            else None,
         )
 
     def insert(self, version: TransactionVersion) -> None:
@@ -185,7 +191,8 @@ class VersionRepository:
             "occurred_on=%(occurred_on)s, category_id=%(category_id)s, "
             "cash_actor_membership_id=%(cash_actor_membership_id)s, note=%(note)s, "
             "status=%(status)s, row_revision=%(row_revision)s, "
-            "reviewed_by_membership_id=%(reviewed_by_membership_id)s, reason=%(reason)s "
+            "reviewed_by_membership_id=%(reviewed_by_membership_id)s, reason=%(reason)s, "
+            "voided_from_status=%(voided_from_status)s "
             "WHERE id=%(id)s AND ledger_id=%(ledger_id)s AND row_revision=%(expected_revision)s",
             record,
         )
