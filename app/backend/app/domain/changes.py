@@ -57,6 +57,8 @@ class RefundDetails:
     def validate_adjustment(self, base, kind, proposed):
         if base.type != TransactionType.EXPENSE:
             raise ValueError("退款必须针对原支出，不能调整收入")
+        if self.received_by_membership_id != base.cash_actor_membership_id:
+            raise ValueError("当前仅支持商家退款实际退回原付款人；不同收款人的资金结算尚未支持")
         amount = base.allocation_plan.amount_cents
         if kind == ChangeKind.VOID:
             if self.amount_cents != amount:

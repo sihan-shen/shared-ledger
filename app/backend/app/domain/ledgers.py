@@ -293,16 +293,3 @@ class Ledger:
         self.validate_correction(proposed, base, removed)
         removed |= {r for r in relations(base) - relations(proposed) if r[0] in left}
         return frozenset(removed)
-
-    def validate_refund(self, details, base, kind, proposed):
-        details.validate_adjustment(base, kind, proposed)
-        member = next(
-            (m for m in self.memberships if m.id == details.received_by_membership_id), None
-        )
-        if member is None:
-            raise PermissionError("实际退款收款人必须属于本账本")
-        historical = {base.cash_actor_membership_id} | {
-            s.member_id for s in base.allocation_plan.shares
-        }
-        if member.status == MembershipStatus.LEFT and member.id not in historical:
-            raise ValueError("退出收款人必须是原账已有经手或分配成员")

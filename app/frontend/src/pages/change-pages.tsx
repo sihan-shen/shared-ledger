@@ -72,17 +72,17 @@ function RefundEditor({data,initial,initialReason,initialRefund,fullInitially,ed
   const base=data.base;const eligible=data.members.filter(m=>m.status==="ACTIVE"||m.id===base.cash_actor_membership_id||base.allocations.some(a=>a.membership_id===m.id));
   function save(proposed?: TransactionInput) {
     if(disabled)return;setError("");const amount=base.amount_cents-(proposed?.amount_cents??0);
-    if(amount<=0||!eligible.some(m=>m.id===receiver)||!reason.trim()||!agreement.trim()||Array.from(reason.trim()).length>200||Array.from(agreement.trim()).length>200){setError("请减少原支出，选择实际收款人，并填写1～200字原因和已达成的协商结论。");return;}
+    if(amount<=0||receiver!==base.cash_actor_membership_id||!eligible.some(m=>m.id===receiver)||!reason.trim()||!agreement.trim()||Array.from(reason.trim()).length>200||Array.from(agreement.trim()).length>200){setError("请减少原支出，确认退款实际退回原付款人，并填写1～200字原因和已达成的协商结论。");return;}
     onSave(full?"VOID":"CORRECTION",proposed,reason.trim(),{amount_cents:amount,received_by_membership_id:receiver,agreement:agreement.trim()});
   }
   const fields=<>
-    <div className="grid gap-2"><Label htmlFor="refund-receiver">商家退款实际收款人</Label><select id="refund-receiver" className="h-10 rounded-md border bg-background px-3" value={receiver} onChange={e=>setReceiver(e.target.value)} required>{eligible.map(m=><option key={m.id} value={m.id}>{m.display_name??"历史成员"}{m.status==="LEFT"&&"（原账历史成员）"}</option>)}</select></div>
+    <div className="grid gap-2"><Label htmlFor="refund-receiver">商家退款实际收款人</Label><select id="refund-receiver" className="h-10 rounded-md border bg-background px-3" value={receiver} onChange={e=>setReceiver(e.target.value)} required>{eligible.map(m=><option key={m.id} value={m.id} disabled={m.id!==base.cash_actor_membership_id}>{m.display_name??"历史成员"}{m.id!==base.cash_actor_membership_id ? "（当前暂不支持异收款人）" : m.status==="LEFT"&&"（原账历史成员）"}</option>)}</select></div>
     <div className="grid gap-2"><Label htmlFor="refund-reason">退款原因</Label><Textarea id="refund-reason" required value={reason} onChange={e=>setReason(e.target.value)}/></div>
     <div className="grid gap-2"><Label htmlFor="refund-agreement">已达成的线下协商结论</Label><Textarea id="refund-agreement" required value={agreement} onChange={e=>setAgreement(e.target.value)}/></div>
   </>;
   return <section className="grid gap-5 rounded-md border bg-card p-5">
     <p>原支出 V{base.version_no} · {formatMoney(base.amount_cents)} · {base.occurred_on}</p>
-    <p className="text-sm text-muted-foreground">仅在商家已退款且相关成员协商一致后提交。退款额为原额减去退款后支出；保持原日期、分类及付款人。原确认还款保留，成员间实际退钱另记反向还款，不另记退款收入。</p>
+    <p className="text-sm text-muted-foreground">当前仅支持商家实际退回原付款人；退给其他成员时暂不办理此调整。仅在商家已退款且相关成员协商一致后提交。退款额为原额减去退款后支出；保持原日期、分类及付款人。原确认还款保留，成员间实际退钱另记反向还款，不另记退款收入。</p>
     <label className="flex min-h-10 items-center gap-2"><input type="checkbox" checked={full} disabled={disabled||edit} onChange={e=>setFull(e.target.checked)}/>全额退款，申请作废原支出</label>
     {full ? <form className="grid gap-4" onSubmit={e=>{e.preventDefault();save();}}><p>本次退款 {formatMoney(base.amount_cents)}；原全部承担退出计算，不恢复原账。</p><fieldset disabled={disabled} className="grid gap-4">{fields}</fieldset><Button type="submit" disabled={disabled}>提交全额退款作废申请</Button></form>
       : <TransactionForm members={data.members} categories={data.categories} cashActorId={base.cash_actor_membership_id} type="EXPENSE" initial={{...initial,type:"EXPENSE",occurred_on:base.occurred_on,category_id:base.category_id,cash_actor_membership_id:base.cash_actor_membership_id}} disabled={disabled} historical={{base:asInput(base),removed:edit ? data.change!.removed_left_relations : []}} adjustmentOnly amountLabel="退款后支出金额（元）" submitLabel={edit?"保存退款更正申请":"提交部分退款更正申请"} helpText="请填写退款后的完整承担结果；独立审核通过前仍按原账计算。" onSave={save}>{fields}</TransactionForm>}

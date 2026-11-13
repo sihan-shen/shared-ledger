@@ -265,7 +265,7 @@ class PostgresChanges:
                         raise ValueError("作废申请不能修改原账内容")
                     proposed, removed = None, frozenset()
                 if refund:
-                    ledger.validate_refund(refund, base.content, kind, proposed)
+                    refund.validate_adjustment(base.content, kind, proposed)
                 attempt = connection.execute(
                     "SELECT COALESCE(max(attempt_no),0)+1 FROM "
                     "change_requests WHERE transaction_id=%s",
@@ -308,7 +308,7 @@ class PostgresChanges:
                         base.content, change.proposed, proposed, change.removed_left_relations
                     )
                     if refund:
-                        ledger.validate_refund(refund, base.content, change.kind, proposed)
+                        refund.validate_adjustment(base.content, change.kind, proposed)
                     change = change.edit(actor.id, proposed, reason, removed, refund)
                 elif action == "APPROVE":
                     applicant_user_id = next(
@@ -316,8 +316,8 @@ class PostgresChanges:
                     )
                     if change.refund_metadata:
                         ledger.require_admin(applicant_user_id)
-                        ledger.validate_refund(
-                            change.refund_metadata, base.content, change.kind, change.proposed
+                        change.refund_metadata.validate_adjustment(
+                            base.content, change.kind, change.proposed
                         )
                     else:
                         ledger.require_correction_applicant(
