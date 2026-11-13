@@ -9,7 +9,7 @@
 | [实验一资料](docs/lab1/README.md) | 访谈、需求整理过程与LaTeX报告源文件 |
 | [实验二资料](docs/lab2/README.md) | 架构、PlantUML、SDS tokens、本地UI原型与报告 |
 | [实验三实现设计](docs/lab3/README.md) | 41条需求到模型、服务、API和页面的映射；状态、权限、事务及待确认项 |
-| [正式应用工程](app/README.md) | 最小可启动前后端、依赖锁及统一运行说明；前端仍为内存原型 |
+| [正式应用工程](app/README.md) | 已连接真实业务的前后端、依赖锁及统一运行说明；演示原型保留独立入口 |
 | [领域词汇](CONTEXT.md) | 用户与成员、录入人与经手人、生效版本、还款与纠错等概念 |
 | [提交成品](submissions/README.md) | 两次实验的本地报告、ZIP及解压目录位置 |
 | [HANDOFF.md](HANDOFF.md) | 当前进展、关键约束和继续工作入口 |
