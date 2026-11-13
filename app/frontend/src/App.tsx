@@ -61,6 +61,7 @@ function ConnectedApp() {
             <Route path="/ledgers/:ledgerId/changes/:requestId" element={<Protected><ChangeDetailPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/changes/:requestId/edit" element={<Protected><ChangeEntryPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/changes/:requestId/resubmit" element={<Protected><ChangeEntryPage resubmit /></Protected>} />
+            <Route path="/ledgers/:ledgerId/transactions/:versionId/void-request" element={<Protected><ChangeEntryPage voidRequest /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions/:versionId/correction" element={<Protected><ChangeEntryPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions/:versionId/versions" element={<Protected><VersionHistoryPage /></Protected>} />
             <Route path="/ledgers/:ledgerId/transactions" element={<Protected><TransactionListPage /></Protected>} />

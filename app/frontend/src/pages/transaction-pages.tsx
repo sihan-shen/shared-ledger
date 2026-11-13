@@ -58,7 +58,7 @@ export function TransactionListPage() {
     {!data ? !error && <p role="status">正在读取记录…</p> : <>
       <section className="grid gap-4 rounded-md border bg-card p-5">
         <h2 className="section-title">{data.ledger.name} · 正式金额</h2>
-        <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">更正申请与审核 →</Link>
+        <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">更正／作废申请与审核 →</Link>
         <Link to={`/ledgers/${ledgerId}/settlement`} className="text-sm text-primary underline">余额与还款 →</Link>
         <p className="text-xs text-muted-foreground">整个账本，仅计当前生效的已审核记录；不随下方记录范围变化。净余额包含已确认还款；待确认还款不改变余额。</p>
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">{[["总支出",data.figures.expense_cents],["总收入",data.figures.income_cents],[`${data.figures.month} 支出`,data.figures.month_expense_cents]].map(([label,value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-2 text-lg font-semibold">{formatMoney(Number(value))}</dd></div>)}</dl>
@@ -149,9 +149,10 @@ export function TransactionDetailPage() {
       </section>
       <div className="flex flex-wrap gap-4 text-sm text-primary underline">
         <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/versions`}>版本历史</Link>
-        <Link to={`/ledgers/${ledgerId}/changes?transaction=${version.transaction_id}`}>更正申请记录</Link>
+        <Link to={`/ledgers/${ledgerId}/changes?transaction=${version.transaction_id}`}>更正／作废申请记录</Link>
         {version.current_version_id && version.current_version_id !== version.id && <Link to={`/ledgers/${ledgerId}/transactions/${version.current_version_id}`}>查看当前生效版本</Link>}
-        {version.pending_change_request_id && <Link to={`/ledgers/${ledgerId}/changes/${version.pending_change_request_id}`}>查看待处理更正</Link>}
+        {version.pending_change_request_id && <Link to={`/ledgers/${ledgerId}/changes/${version.pending_change_request_id}`}>查看待处理申请</Link>}
+        {version.can_request_void && <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/void-request`}>申请作废生效记录</Link>}
         {version.can_request_correction && <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/correction`}>发起更正申请</Link>}
       </div>
       <section className="grid gap-4 rounded-md border bg-card p-6">

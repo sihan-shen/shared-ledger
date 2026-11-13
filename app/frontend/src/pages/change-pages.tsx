@@ -26,7 +26,7 @@ function useContext(ledgerId: string, versionId: string | undefined, requestId: 
     let active=true;setData(undefined);setError("");
     Promise.all([api.getLedger(ledgerId),api.members(ledgerId),api.categories(ledgerId),requestId ? api.change(ledgerId,requestId) : Promise.resolve(undefined),versionId ? api.transaction(ledgerId,versionId) : Promise.resolve(undefined)])
       .then(async ([ledger,members,categories,change,version]) => {
-        const base=resubmit && change ? await api.transaction(ledgerId,change.current_version_id) : version ?? change!.base_version;
+        const base=resubmit && change?.current_version_id ? await api.transaction(ledgerId,change.current_version_id) : version ?? change!.base_version;
         if(active)setData({ledger,members,categories,change,base});
       }).catch(failure => {if(active){setError(errorMessage(failure));checkFailure(failure);}});
     return () => {active=false;};
@@ -34,29 +34,47 @@ function useContext(ledgerId: string, versionId: string | undefined, requestId: 
   return {data,error};
 }
 
-export function ChangeEntryPage({resubmit=false}: {resubmit?: boolean}) {
+export function ChangeEntryPage({resubmit=false,voidRequest=false}: {resubmit?: boolean; voidRequest?: boolean}) {
   const {ledgerId="",versionId,requestId}=useParams();const navigate=useNavigate();
   const [revision,setRevision]=useState(0);const {data,error}=useContext(ledgerId,versionId,requestId,revision,resubmit);
   const edit=!!requestId&&!resubmit;
-  const request=useChangeCommand(ledgerId,edit ? requestId! : resubmit ? `resubmit:${requestId}` : `new:${versionId}`,
+  const request=useChangeCommand(ledgerId,edit ? requestId! : resubmit ? `resubmit:${requestId}` : `new:${voidRequest ? "void:" : ""}${versionId}`,
     value => navigate(`/ledgers/${ledgerId}/changes/${value.id}`,{replace:true}));
   const initial=request.pending?.data ?? data?.change?.proposed ?? (data ? asInput(data.base) : undefined);
   const initialReason=request.pending?.reason ?? data?.change?.reason ?? "";
-  const allowed=data && (edit ? data.change?.can_edit : data.base.can_request_correction);
+  const isVoid=voidRequest || data?.change?.kind==="VOID";
+  const allowed=data && (edit ? data.change?.can_edit : isVoid ? data.base.can_request_void : data.base.can_request_correction);
   return <div className="page-stack">
-    <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">← 更正申请</Link>
-    <h1 className="page-title">{edit ? "编辑待处理更正" : "发起更正申请"}</h1>
-    <p className="text-sm text-muted-foreground">处理前原账继续生效。所有更正须独立审核，通过后生成新版本；原收支创建归属保持不变。</p>
+    <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">← 更正／作废申请</Link>
+    <h1 className="page-title">{isVoid ? "申请作废生效记录" : edit ? "编辑待处理更正" : "发起更正申请"}</h1>
+    <p className="text-sm text-muted-foreground">处理前原账继续生效。所有申请须独立审核：更正通过后生成新版本，作废通过后整笔退出正式计算；原记录和已确认还款保留。</p>
     <PendingWriteStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry}/>
     {error && <p role="alert" className="text-destructive">{error}</p>}
     <Button variant="outline" className="self-start" onClick={() => setRevision(n => n+1)}>重新读取依据和权限</Button>
-    {!data ? !error&&<p role="status">正在读取更正依据…</p> : !allowed ? <p>当前不能发起或修改此更正，请读取当前生效版本／待处理申请。</p> : <ProposalEditor key={`${data.change?.row_revision ?? data.base.id}:${revision}`}
+    {!data ? !error&&<p role="status">正在读取更正依据…</p> : !allowed ? <p>当前不能发起或修改此申请，请读取当前生效版本／待处理申请。</p> : isVoid ? <VoidProposal base={data.base} initialReason={initialReason} disabled={request.busy||!!request.pending} onSave={reason => request.run({action:"CREATE",kind:"VOID",transaction_id:data.base.transaction_id,base_version_id:data.base.id,expected_revision:data.base.row_revision,reason})}/> : <ProposalEditor key={`${data.change?.row_revision ?? data.base.id}:${revision}`}
       data={data} initial={initial!} initialReason={initialReason} edit={edit} resubmit={resubmit}
       disabled={request.busy||!!request.pending} onSave={(proposed,reason) => {
         request.run(edit ? {action:"EDIT",request_id:requestId,expected_revision:data.change!.row_revision,data:proposed,reason}
           : {action:"CREATE",transaction_id:data.base.transaction_id,base_version_id:data.base.id,expected_revision:data.base.row_revision,data:proposed,reason});
       }}/> }
   </div>;
+}
+
+function VoidProposal({base,initialReason,disabled,onSave}: {
+  base: TransactionInfo; initialReason: string; disabled: boolean; onSave:(reason:string)=>void;
+}) {
+  const [reason,setReason]=useState(initialReason);const [error,setError]=useState("");
+  return <form className="grid gap-4 rounded-md border bg-card p-5" onSubmit={event=>{
+    event.preventDefault();if(disabled)return;setError("");
+    if(!reason.trim()||Array.from(reason.trim()).length>200){setError("作废原因须为1～200字。");return;}
+    onSave(reason.trim());
+  }}>
+    <p>依据 V{base.version_no} · {base.type==="INCOME" ? "收入" : "支出"} {formatMoney(base.amount_cents)} · {base.occurred_on}</p>
+    <p className="text-sm text-muted-foreground">申请不会立即改账。通过后整笔作废且不可恢复，原内容和分配保留；已确认还款仍真实有效。</p>
+    <Label htmlFor="void-request-reason">作废原因（必填）</Label><Textarea id="void-request-reason" required disabled={disabled} value={reason} onChange={e=>setReason(e.target.value)}/>
+    {error&&<p role="alert" className="text-destructive">{error}</p>}
+    <Button type="submit" disabled={disabled}>提交作废申请</Button>
+  </form>;
 }
 
 function ProposalEditor({data,initial,initialReason,disabled,edit,resubmit,onSave}: {
@@ -80,7 +98,7 @@ export function ChangeDetailPage() {
   const {data,error}=useContext(ledgerId,undefined,requestId,revision);
   const [reason,setReason]=useState("");const [notice,setNotice]=useState("");const [localError,setLocalError]=useState("");
   const request=useChangeCommand(ledgerId,requestId,value=>{setNotice(`操作已确认：${statuses[value.status]}。`);setReason("");setRevision(n=>n+1);});
-  const change=data?.change;const disabled=request.busy||!!request.pending;
+  const change=data?.change;const label=change?.kind==="VOID" ? "作废" : "更正";const disabled=request.busy||!!request.pending;
   function act(action: ChangeCommand["action"]) {
     if(!change||disabled)return;setLocalError("");setNotice("");
     if(action==="REJECT"&&(!reason.trim()||Array.from(reason.trim()).length>200)){setLocalError("驳回须填写1～200字原因。");return;}
@@ -88,25 +106,25 @@ export function ChangeDetailPage() {
   }
   const name=(id:string)=>data?.members.find(m=>m.id===id)?.display_name??"历史成员";
   return <div className="page-stack">
-    <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">← 更正申请</Link><h1 className="page-title">更正申请详情</h1>
+    <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">← 更正／作废申请</Link><h1 className="page-title">{label}申请详情</h1>
     <PendingWriteStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry}/>
     {notice&&<p role="status">{notice}</p>}{localError&&<p role="alert" className="text-destructive">{localError}</p>}{error&&<p role="alert" className="text-destructive">{error}</p>}
     <Button variant="outline" className="self-start" disabled={request.busy} onClick={()=>setRevision(n=>n+1)}>刷新申请与权限</Button>
     {!data||!change ? !error&&<p role="status">正在读取申请…</p> : <>
-      <section className="grid gap-3 rounded-md border bg-card p-5"><h2 className="section-title">第 {change.attempt_no} 次申请 · {statuses[change.status]}</h2>
-        <p>申请人：{name(change.applicant_id)} · {time(change.created_at)}</p><p className="whitespace-pre-wrap">更正原因：{change.reason}</p>
+      <section className="grid gap-3 rounded-md border bg-card p-5"><h2 className="section-title">第 {change.attempt_no} 次{label}申请 · {statuses[change.status]}</h2>
+        <p>申请人：{name(change.applicant_id)} · {time(change.created_at)}</p><p className="whitespace-pre-wrap">{label}原因：{change.reason}</p>
         {change.handled_by&&<p>处理人：{name(change.handled_by)} · {time(change.handled_at!)}</p>}{change.decision_reason&&<p className="whitespace-pre-wrap">处理说明：{change.decision_reason}</p>}
         <p className="text-sm text-muted-foreground">审核员须同时不同于申请人和依据版本录入人。申请未通过时原账继续有效。</p>
       </section>
-      <CorrectionComparison base={data.base} proposed={change.proposed} members={data.members} categories={data.categories}/>
+      {change.proposed ? <CorrectionComparison base={data.base} proposed={change.proposed} members={data.members} categories={data.categories}/> : <section className="grid gap-3 rounded-md border bg-card p-5"><h2 className="section-title">整笔作废范围</h2><p>V{data.base.version_no} · {data.base.type==="INCOME" ? "收入" : "支出"} {formatMoney(data.base.amount_cents)} · {data.base.occurred_on}</p><p className="whitespace-pre-wrap">{data.base.note||"未填写说明"}</p><p>通过后整笔退出正式金额和余额计算，原内容、分配及真实已确认还款保留；不能恢复。</p><Link to={`/ledgers/${ledgerId}/transactions/${data.base.id}`} className="text-primary underline">查看原记录完整内容与分配</Link></section>}
       <div className="flex flex-wrap gap-3">
         {change.can_edit&&<Button asChild variant="outline" disabled={disabled}><Link to={`/ledgers/${ledgerId}/changes/${requestId}/edit`} onClick={e=>{if(disabled)e.preventDefault();}}>编辑拟议内容</Link></Button>}
-        {change.can_withdraw&&<ConfirmAction title="撤回这次更正申请？" description="原账保持不变，当前申请保留；重新提交将建立新一次申请。" onConfirm={()=>act("WITHDRAW")} trigger={<Button variant="outline" disabled={disabled}>撤回申请</Button>}/>}
-        {change.can_approve&&<ConfirmAction title="通过更正并替换生效版本？" description="新版本生效，旧版本保留为历史；统计、余额和必要还款撤销将一起提交。" confirmLabel="确认通过更正" onConfirm={()=>act("APPROVE")} trigger={<Button disabled={disabled}>通过更正</Button>}/>}
+        {change.can_withdraw&&<ConfirmAction title={`撤回这次${label}申请？`} description="原账保持不变，当前申请保留；重新提交将建立新一次申请。" onConfirm={()=>act("WITHDRAW")} trigger={<Button variant="outline" disabled={disabled}>撤回申请</Button>}/>}
+        {change.can_approve&&<ConfirmAction title={label==="作废" ? "通过作废并使原账退出计算？" : "通过更正并替换生效版本？"} description={label==="作废" ? "整笔作废且不可恢复；原账、分配和已确认还款保留，余额和必要还款撤销一起提交。" : "新版本生效，旧版本保留为历史；统计、余额和必要还款撤销将一起提交。"} confirmLabel={`确认通过${label}`} onConfirm={()=>act("APPROVE")} trigger={<Button disabled={disabled}>通过{label}</Button>}/>}
       </div>
       {change.can_reject&&<div className="grid gap-3"><Label htmlFor="change-decision-reason">驳回原因</Label><Textarea id="change-decision-reason" disabled={disabled} value={reason} onChange={e=>setReason(e.target.value)}/><Button variant="outline" className="justify-self-start" disabled={disabled} onClick={()=>act("REJECT")}>填写原因并驳回</Button></div>}
       {(change.status==="REJECTED"||change.status==="WITHDRAWN")&&change.applicant_id===data.ledger.membership_id&&data.ledger.status==="ACTIVE"&&<Link to={`/ledgers/${ledgerId}/changes/${requestId}/resubmit`} className="text-primary underline">修改后重新申请（保留本次记录）</Link>}
-      <div className="flex flex-wrap gap-4 text-sm text-primary underline"><Link to={`/ledgers/${ledgerId}/transactions/${change.current_version_id}`}>查看当前生效版本</Link><Link to={`/ledgers/${ledgerId}/transactions/${change.base_version_id}/versions`}>查看版本历史</Link></div>
+      <div className="flex flex-wrap gap-4 text-sm text-primary underline">{change.current_version_id ? <Link to={`/ledgers/${ledgerId}/transactions/${change.current_version_id}`}>查看当前生效版本</Link> : <span className="text-muted-foreground">当前无生效版本（已作废）</span>}<Link to={`/ledgers/${ledgerId}/transactions/${change.base_version_id}/versions`}>查看版本历史</Link></div>
     </>}
   </div>;
 }
@@ -116,10 +134,10 @@ export function ChangeListPage() {
   const {api,checkFailure}=useSession();const [view,setView]=useState("all");const [offset,setOffset]=useState(0);const [revision,setRevision]=useState(0);
   const [data,setData]=useState<{items: ChangeInfo[];next_offset:number|null}>();const [error,setError]=useState("");
   useEffect(()=>{let active=true;setData(undefined);setError("");api.changes(ledgerId,view,offset,transactionId).then(v=>{if(active)setData(v);}).catch(e=>{if(active){setError(errorMessage(e));checkFailure(e);}});return()=>{active=false;};},[api,checkFailure,ledgerId,view,offset,revision,transactionId]);
-  return <div className="page-stack"><Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline">← 收支与审核</Link><h1 className="page-title">更正申请与审核</h1>
+  return <div className="page-stack"><Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline">← 收支与审核</Link><h1 className="page-title">更正／作废申请与审核</h1>
     <div className="flex flex-wrap items-center gap-3"><Label htmlFor="change-view">申请范围</Label><select id="change-view" className="h-10 rounded-md border bg-background px-3" value={view} onChange={e=>{setView(e.target.value);setOffset(0);}}><option value="all">全部有权申请</option><option value="mine">我发起的</option><option value="pending">待我审核</option></select><Button variant="outline" onClick={()=>setRevision(n=>n+1)}>刷新申请列表</Button></div>
     {error&&<p role="alert" className="text-destructive">{error}</p>}{!data ? !error&&<p role="status">正在读取申请…</p> : <>
-      {!data.items.length&&<p>暂无此范围内申请。</p>}{data.items.map(c=><Link key={c.id} to={`/ledgers/${ledgerId}/changes/${c.id}`} className="grid gap-2 rounded-md border bg-card p-5"><strong>第 {c.attempt_no} 次更正 · {statuses[c.status]}</strong><p>V{c.base_version.version_no} · {formatMoney(c.base_version.amount_cents)} → {formatMoney(c.proposed.amount_cents)}</p><p className="break-words text-sm">{c.reason}</p></Link>)}
+      {!data.items.length&&<p>暂无此范围内申请。</p>}{data.items.map(c=><Link key={c.id} to={`/ledgers/${ledgerId}/changes/${c.id}`} className="grid gap-2 rounded-md border bg-card p-5"><strong>第 {c.attempt_no} 次{c.kind==="VOID" ? "作废" : "更正"} · {statuses[c.status]}</strong><p>V{c.base_version.version_no} · {formatMoney(c.base_version.amount_cents)} → {c.proposed ? formatMoney(c.proposed.amount_cents) : "整笔退出计算"}</p><p className="break-words text-sm">{c.reason}</p></Link>)}
       <div className="flex gap-3"><Button variant="outline" disabled={!offset} onClick={()=>setOffset(n=>Math.max(0,n-50))}>上一页</Button><Button variant="outline" disabled={data.next_offset===null} onClick={()=>setOffset(data.next_offset!)}>下一页</Button></div>
     </>}
   </div>;
@@ -130,6 +148,6 @@ export function VersionHistoryPage() {
   const [items,setItems]=useState<TransactionInfo[]>();const [error,setError]=useState("");
   useEffect(()=>{let active=true;api.versionHistory(ledgerId,versionId).then(v=>{if(active)setItems(v.items);}).catch(e=>{if(active){setError(errorMessage(e));checkFailure(e);}});return()=>{active=false;};},[api,checkFailure,ledgerId,versionId]);
   return <div className="page-stack"><Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline">← 收支与审核</Link><h1 className="page-title">版本历史</h1>
-    {error&&<p role="alert" className="text-destructive">{error}</p>}{!items ? !error&&<p role="status">正在读取版本历史…</p> : items.map(v=><Link key={v.id} to={`/ledgers/${ledgerId}/transactions/${v.id}`} className="grid gap-2 rounded-md border bg-card p-5"><strong>V{v.version_no} · {formatMoney(v.amount_cents)} · {v.effective ? "当前生效" : v.status==="SUPERSEDED" ? "已被更正替代" : "未生效"}</strong><p className="text-sm">{v.occurred_on} · {v.note||"未填写说明"}</p></Link>)}
+    {error&&<p role="alert" className="text-destructive">{error}</p>}{!items ? !error&&<p role="status">正在读取版本历史…</p> : items.map(v=><Link key={v.id} to={`/ledgers/${ledgerId}/transactions/${v.id}`} className="grid gap-2 rounded-md border bg-card p-5"><strong>V{v.version_no} · {formatMoney(v.amount_cents)} · {v.effective ? "当前生效" : v.status==="SUPERSEDED" ? "已被更正替代" : v.status==="VOID" ? "已作废" : "未生效"}</strong><p className="text-sm">{v.occurred_on} · {v.note||"未填写说明"}</p></Link>)}
   </div>;
 }
