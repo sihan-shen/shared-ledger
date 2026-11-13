@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 
 from app.domain.changes import (
     ChangeConflict,
+    ChangeKind,
     ChangeRequest,
     ChangeStatus,
     relations,
@@ -87,9 +88,11 @@ class PostgresChanges:
             base.entered_by_membership_id,
         )
         left_ids = {m.id for m in ledger.memberships if m.status.value == "LEFT"}
-        removed_relations = {r for r in change.removed_left_relations if r[0] in left_ids} | {
-            r for r in relations(base.content) - relations(change.proposed) if r[0] in left_ids
-        }
+        removed_relations = {r for r in change.removed_left_relations if r[0] in left_ids}
+        if change.proposed:
+            removed_relations |= {
+                r for r in relations(base.content) - relations(change.proposed) if r[0] in left_ids
+            }
         removed = [
             {"membership_id": str(mid), "role": role}
             for mid, role in sorted(removed_relations, key=lambda r: (str(r[0]), r[1]))
@@ -99,7 +102,9 @@ class PostgresChanges:
             "base_version": version_info(connection, ledger, actor, base),
             "current_version_id": transaction["current_version_id"],
             "removed_left_relations": removed,
-            "can_edit": pending and actor.id == change.applicant_id,
+            "can_edit": pending
+            and change.kind == ChangeKind.CORRECTION
+            and actor.id == change.applicant_id,
             "can_withdraw": pending and actor.id == change.applicant_id,
             "can_approve": pending and independent,
             "can_reject": pending and independent,
@@ -172,9 +177,11 @@ class PostgresChanges:
         expected_revision=None,
         data=None,
         reason=None,
+        kind="CORRECTION",
     ):
         if action not in ("CREATE", "EDIT", "APPROVE", "REJECT", "WITHDRAW"):
-            raise ValueError("未知更正操作")
+            raise ValueError("未知申请操作")
+        kind = ChangeKind(kind)
         reason = reason.strip() if reason is not None else None
         if data is not None:
             data = {**data, "shares": sorted(data["shares"], key=lambda s: s["membership_id"])}
@@ -187,6 +194,8 @@ class PostgresChanges:
             "data": data,
             "reason": reason,
         }
+        if kind == ChangeKind.VOID:
+            command["kind"] = kind.value
         with psycopg.connect(self._dsn) as connection:
             ledger, actor = active_ledger_context(connection, self._auth, token, ledger_id)
             ledger.require_open()
@@ -226,9 +235,14 @@ class PostgresChanges:
                     "SELECT 1 FROM change_requests WHERE transaction_id=%s AND status='PENDING'",
                     (transaction_id,),
                 ).fetchone():
-                    raise ChangeConflict("此收支已有待处理更正申请")
-                proposed = transaction_content(ledger, data, base.content)
-                removed = ledger.correction_removals(base.content, base.content, proposed, ())
+                    raise ChangeConflict("此收支已有待处理更正或作废申请")
+                if kind == ChangeKind.CORRECTION:
+                    proposed = transaction_content(ledger, data, base.content)
+                    removed = ledger.correction_removals(base.content, base.content, proposed, ())
+                else:
+                    if data is not None:
+                        raise ValueError("作废申请不能修改原账内容")
+                    proposed, removed = None, frozenset()
                 attempt = connection.execute(
                     "SELECT COALESCE(max(attempt_no),0)+1 FROM "
                     "change_requests WHERE transaction_id=%s",
@@ -245,6 +259,7 @@ class PostgresChanges:
                     datetime.now(UTC),
                     attempt,
                     removed_left_relations=removed,
+                    kind=kind,
                 )
                 repository.insert(change)
                 before, base_before, result = None, None, None
@@ -262,6 +277,8 @@ class PostgresChanges:
                 before = {"request": change_snapshot(change)}
                 base_before, result = None, None
                 if action == "EDIT":
+                    if change.kind == ChangeKind.VOID:
+                        raise ValueError("作废申请如需修改原因，请撤回后新建申请")
                     proposed = transaction_content(ledger, data, base.content)
                     removed = ledger.correction_removals(
                         base.content, change.proposed, proposed, change.removed_left_relations
@@ -272,36 +289,41 @@ class PostgresChanges:
                         next(m.user_id for m in ledger.memberships if m.id == change.applicant_id),
                         transaction["created_by_membership_id"],
                     )
-                    ledger.correction_removals(
-                        base.content,
-                        change.proposed,
-                        change.proposed,
-                        change.removed_left_relations,
-                    )
                     base_before = audit_snapshot(base)
-                    base.supersede()
-                    versions.save(base, base.row_revision - 1)
-                    result = TransactionVersion.approved_correction(
-                        uuid4(),
-                        change.applicant_id,
-                        change.proposed,
-                        ledger_id=ledger_id,
-                        reviewer_id=actor.id,
-                    )
-                    version_no = connection.execute(
-                        "SELECT version_no+1 FROM transaction_versions WHERE id=%s", (base.id,)
-                    ).fetchone()[0]
-                    versions.insert_correction(result, transaction["id"], version_no)
+                    if change.kind == ChangeKind.VOID:
+                        base.approve_void(change.reason)
+                        versions.save(base, base.row_revision - 1)
+                    else:
+                        ledger.correction_removals(
+                            base.content,
+                            change.proposed,
+                            change.proposed,
+                            change.removed_left_relations,
+                        )
+                        base.supersede()
+                        versions.save(base, base.row_revision - 1)
+                        result = TransactionVersion.approved_correction(
+                            uuid4(),
+                            change.applicant_id,
+                            change.proposed,
+                            ledger_id=ledger_id,
+                            reviewer_id=actor.id,
+                        )
+                        version_no = connection.execute(
+                            "SELECT version_no+1 FROM transaction_versions WHERE id=%s", (base.id,)
+                        ).fetchone()[0]
+                        versions.insert_correction(result, transaction["id"], version_no)
+                    next_id = result.id if result else None
                     updated = connection.execute(
                         "UPDATE transactions SET current_version_id=%s "
                         "WHERE id=%s AND current_version_id=%s",
-                        (result.id, transaction["id"], base.id),
+                        (next_id, transaction["id"], base.id),
                     )
                     if updated.rowcount != 1:
                         raise ChangeConflict("生效依据已变化")
-                    transaction["current_version_id"] = result.id
+                    transaction["current_version_id"] = next_id
                     change = change.decide(
-                        actor.id, action, datetime.now(UTC), result_version_id=result.id
+                        actor.id, action, datetime.now(UTC), result_version_id=next_id
                     )
                 else:
                     change = change.decide(actor.id, action, datetime.now(UTC), reason=reason)
@@ -313,7 +335,7 @@ class PostgresChanges:
                 actor,
                 action,
                 before,
-                base_after=audit_snapshot(base) if result else None,
+                base_after=audit_snapshot(base) if base_before is not None else None,
                 result=audit_snapshot(result) if result else None,
             )
             if action == "APPROVE":

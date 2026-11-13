@@ -178,7 +178,8 @@ class Ledger:
         ):
             return False
         return (
-            version.status in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
+            (version.voided_from_status or version.status)
+            in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
             or actor.id == version.entered_by_membership_id
             or MembershipRole.ADMIN in actor.roles
             or (
@@ -270,7 +271,7 @@ class Ledger:
     def require_correction_applicant(self, user_id, creator_id):
         actor = self.member_for_user(user_id)
         if actor.id != creator_id and MembershipRole.ADMIN not in actor.roles:
-            raise PermissionError("只有原收支创建者或管理员可发起更正")
+            raise PermissionError("只有原收支创建者或管理员可发起更正或作废申请")
         return actor
 
     def require_correction_reviewer(self, user_id, applicant_id, base_entrant_id):

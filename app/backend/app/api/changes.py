@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.api.session import auth_store, session_token, verify_csrf
 from app.api.transactions import ReasonInput, RevisionInput, TransactionInput
@@ -47,8 +47,17 @@ class ProposalInput(RevisionInput):
     reason: str = Field(min_length=1, max_length=200)
 
 
-class CreateInput(ProposalInput):
+class CreateInput(RevisionInput):
     base_version_id: UUID
+    kind: Literal["CORRECTION", "VOID"] = "CORRECTION"
+    proposed: TransactionInput | None = None
+    reason: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def proposal_matches_kind(self):
+        if (self.kind == "CORRECTION") != (self.proposed is not None):
+            raise ValueError("更正须完整提案，作废不能附修改内容")
+        return self
 
 
 def write(request, service, ledger_id, key, action, body, **target):

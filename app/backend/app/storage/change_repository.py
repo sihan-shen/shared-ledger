@@ -7,7 +7,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.domain.allocations import Allocation, AllocationPlan
-from app.domain.changes import ChangeRequest, ChangeStatus
+from app.domain.changes import ChangeKind, ChangeRequest, ChangeStatus
 from app.domain.transactions import TransactionContent, TransactionType
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import RevisionConflict
@@ -50,7 +50,8 @@ def change_snapshot(change):
         "transaction_id": str(change.transaction_id),
         "base_version_id": str(change.base_version_id),
         "applicant_id": str(change.applicant_id),
-        "proposed": content_data(change.proposed),
+        "kind": change.kind.value,
+        "proposed": content_data(change.proposed) if change.proposed else None,
         "reason": change.reason,
         "created_at": change.created_at.isoformat(),
         "attempt_no": change.attempt_no,
@@ -83,7 +84,8 @@ class ChangeRepository:
         return ChangeRequest(
             **{
                 **row,
-                "proposed": restore_content(row["proposed"]),
+                "proposed": restore_content(row["proposed"]) if row["proposed"] else None,
+                "kind": ChangeKind(row["kind"]),
                 "status": ChangeStatus(row["status"]),
                 "removed_left_relations": frozenset(
                     (UUID(r["membership_id"]), r["role"]) for r in row["removed_left_relations"]
@@ -94,23 +96,23 @@ class ChangeRepository:
     def insert(self, change):
         row = change_snapshot(change)
         row["proposed"], row["removed_left_relations"] = (
-            Jsonb(row["proposed"]),
+            Jsonb(row["proposed"]) if row["proposed"] is not None else None,
             Jsonb(row["removed_left_relations"]),
         )
         self.connection.execute(
             "INSERT INTO change_requests (id,ledger_id,transaction_id,base_version_id,applicant_id,"
             "proposed,reason,created_at,attempt_no,status,row_revision,"
-            "removed_left_relations) VALUES "
+            "kind,removed_left_relations) VALUES "
             "(%(id)s,%(ledger_id)s,%(transaction_id)s,%(base_version_id)s,%(applicant_id)s,"
             "%(proposed)s,%(reason)s,%(created_at)s,%(attempt_no)s,%(status)s,%(row_revision)s,"
-            "%(removed_left_relations)s)",
+            "%(kind)s,%(removed_left_relations)s)",
             row,
         )
 
     def save(self, change, expected_revision):
         row = change_snapshot(change)
         row.update(
-            proposed=Jsonb(row["proposed"]),
+            proposed=Jsonb(row["proposed"]) if row["proposed"] is not None else None,
             removed_left_relations=Jsonb(row["removed_left_relations"]),
             expected_revision=expected_revision,
         )
@@ -129,8 +131,10 @@ class ChangeRepository:
     def audit(self, change, actor, action, before, *, base_after=None, result=None):
         operation_id = uuid4()
         after = {"request": change_snapshot(change)}
+        if base_after is not None:
+            after["base_version"] = base_after
         if result is not None:
-            after.update(base_version=base_after, result_version=result)
+            after["result_version"] = result
         self.connection.execute(
             "INSERT INTO audit_logs (id,ledger_id,actor_user_id,actor_membership_id,action,"
             "object_change_request_id,object_version_id,before_json,after_json,created_at) "
@@ -142,7 +146,9 @@ class ChangeRepository:
                 actor.id,
                 action + "_CHANGE",
                 change.id,
-                change.result_version_id if action == "APPROVE" else None,
+                (change.result_version_id or change.base_version_id)
+                if action == "APPROVE"
+                else None,
                 Jsonb(before) if before else None,
                 Jsonb(after),
             ),

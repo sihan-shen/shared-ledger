@@ -59,6 +59,7 @@ class PostgresTransactions:
                 "007_income_category.sql",
                 "008_void_unapproved.sql",
                 "009_corrections.sql",
+                "010_approved_void.sql",
             )
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
@@ -342,9 +343,11 @@ class PostgresTransactions:
             rows = connection.execute(
                 "SELECT v.id FROM transaction_versions v "
                 "JOIN transactions t ON t.id=v.transaction_id AND "
-                "v.id=COALESCE(t.current_version_id,t.id) "
+                "v.id=COALESCE(t.current_version_id,(SELECT last.id FROM transaction_versions last "
+                "WHERE last.transaction_id=t.id ORDER BY last.version_no DESC LIMIT 1)) "
                 "WHERE v.ledger_id=%s AND (v.status IN "
-                "('APPROVED','SUPERSEDED') OR v.entered_by_membership_id=%s "
+                "('APPROVED','SUPERSEDED') OR v.voided_from_status='APPROVED' "
+                "OR v.entered_by_membership_id=%s "
                 "OR %s OR (%s AND COALESCE(v.voided_from_status,v.status)<>'DRAFT')) AND "
                 + where
                 + " ORDER BY v.occurred_on DESC,t.created_at DESC NULLS LAST,v.id "

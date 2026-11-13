@@ -328,19 +328,30 @@ def version_info(connection, ledger, actor, version):
     if version.status == TransactionStatus.VOID:
         voided_by, voided_at = connection.execute(
             "SELECT actor_membership_id,created_at FROM audit_logs "
-            "WHERE object_version_id=%s AND action='VOID' ORDER BY created_at DESC LIMIT 1",
+            "WHERE object_version_id=%s AND (action='VOID' OR "
+            "(action='APPROVE_CHANGE' AND after_json->'request'->>'kind'='VOID')) "
+            "ORDER BY created_at DESC LIMIT 1",
             (version.id,),
         ).fetchone()
     if version.reviewed_by_membership_id is not None:
         reviewed_at = connection.execute(
-            "SELECT max(created_at) FROM audit_logs WHERE object_version_id=%s AND action=ANY(%s)",
+            "SELECT max(created_at) FROM audit_logs WHERE object_version_id=%s AND action=ANY(%s) "
+            "AND (action<>'APPROVE_CHANGE' OR after_json->'request'->>'kind' "
+            "IS DISTINCT FROM 'VOID')",
             (
                 version.id,
                 ["APPROVE", "APPROVE_CHANGE"]
-                if version.status in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
+                if (version.voided_from_status or version.status)
+                in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
                 else ["REJECT"],
             ),
         ).fetchone()[0]
+    can_request_change = (
+        writable
+        and not pending_change
+        and row[3] == version.id
+        and (actor.id == row[4] or MembershipRole.ADMIN in actor.roles)
+    )
     return {
         **audit_snapshot(version),
         "transaction_id": row[0],
@@ -356,10 +367,8 @@ def version_info(connection, ledger, actor, version):
             or actor.roles & {MembershipRole.ADMIN, MembershipRole.REVIEWER}
         )
         else None,
-        "can_request_correction": writable
-        and not pending_change
-        and row[3] == version.id
-        and (actor.id == row[4] or MembershipRole.ADMIN in actor.roles),
+        "can_request_correction": can_request_change,
+        "can_request_void": can_request_change,
         "reviewed_at": reviewed_at,
         "voided_by_membership_id": voided_by,
         "voided_at": voided_at,

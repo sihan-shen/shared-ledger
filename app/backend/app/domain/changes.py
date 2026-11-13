@@ -1,4 +1,4 @@
-"""A correction attempt owns its proposal and lifecycle; effective versions stay separate."""
+"""A correction or void attempt owns its reason and lifecycle."""
 
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -6,6 +6,11 @@ from enum import StrEnum
 from uuid import UUID
 
 from app.domain.transactions import TransactionContent
+
+
+class ChangeKind(StrEnum):
+    CORRECTION = "CORRECTION"
+    VOID = "VOID"
 
 
 class ChangeStatus(StrEnum):
@@ -39,7 +44,7 @@ class ChangeRequest:
     transaction_id: UUID
     base_version_id: UUID
     applicant_id: UUID
-    proposed: TransactionContent
+    proposed: TransactionContent | None
     reason: str
     created_at: datetime
     attempt_no: int
@@ -50,6 +55,7 @@ class ChangeRequest:
     handled_at: datetime | None = None
     decision_reason: str | None = None
     result_version_id: UUID | None = None
+    kind: ChangeKind = ChangeKind.CORRECTION
 
     def __post_init__(self):
         if any(
@@ -63,8 +69,13 @@ class ChangeRequest:
             )
         ):
             raise ValueError("申请必须使用有效ID")
-        if not isinstance(self.proposed, TransactionContent):
-            raise ValueError("更正必须提供完整有效内容")
+        if not isinstance(self.kind, ChangeKind):
+            raise ValueError("申请类型无效")
+        if self.kind == ChangeKind.CORRECTION:
+            if not isinstance(self.proposed, TransactionContent):
+                raise ValueError("更正必须提供完整有效内容")
+        elif self.proposed is not None or self.removed_left_relations:
+            raise ValueError("作废申请不能修改原账内容或分配")
         required_reason(self.reason)
         if not isinstance(self.status, ChangeStatus) or self.created_at.tzinfo is None:
             raise ValueError("申请状态或时间无效")
@@ -94,8 +105,11 @@ class ChangeRequest:
             or self.handled_at < self.created_at
         ):
             raise ValueError("申请处理信息无效")
-        if (self.status == ChangeStatus.APPROVED) != (self.result_version_id is not None):
-            raise ValueError("只有通过的申请可以关联新生效版本")
+        has_result = self.status == ChangeStatus.APPROVED and self.kind == ChangeKind.CORRECTION
+        if has_result != isinstance(self.result_version_id, UUID):
+            raise ValueError("只有通过的更正申请必须关联新生效版本")
+        if not has_result and self.result_version_id is not None:
+            raise ValueError("此申请不能关联新版本")
         if self.status in (ChangeStatus.REJECTED, ChangeStatus.WITHDRAWN):
             required_reason(self.decision_reason)
         elif self.decision_reason is not None:
@@ -117,6 +131,8 @@ class ChangeRequest:
         if actor_id != self.applicant_id:
             raise PermissionError("只有申请人可编辑")
         self.require_pending()
+        if self.kind != ChangeKind.CORRECTION:
+            raise ValueError("作废申请如需修改原因，请撤回后新建申请")
         if proposed.type != self.proposed.type:
             raise ValueError("不能改变收支类型")
         return replace(

@@ -107,11 +107,12 @@ class TransactionVersion:
         version = cls(id, entered_by_membership_id, content, ledger_id=ledger_id)
         if status == TransactionStatus.VOID:
             if not isinstance(voided_from_status, TransactionStatus) or voided_from_status not in (
+                TransactionStatus.APPROVED,
                 TransactionStatus.DRAFT,
                 TransactionStatus.REJECTED,
                 TransactionStatus.WITHDRAWN,
             ):
-                raise ValueError("未生效作废必须保留合法的原状态")
+                raise ValueError("作废必须保留合法的原状态")
         elif voided_from_status is not None:
             raise ValueError("只有作废记录可以携带作废前状态")
         if (voided_from_status or status) in (
@@ -222,6 +223,18 @@ class TransactionVersion:
         if len(reason) > 200:
             raise ValueError("作废原因最多200字")
         self._voided_from_status = self._status
+        self._transition(
+            TransactionStatus.VOID, reviewer_id=self._reviewed_by_membership_id, reason=reason
+        )
+
+    def approve_void(self, reason: str) -> None:
+        """Called only after the application independently approves a void request."""
+        if self._status != TransactionStatus.APPROVED:
+            raise ValueError("只有生效已审核版本可以通过作废申请")
+        reason = self._required_reason(reason)
+        if len(reason) > 200:
+            raise ValueError("作废原因最多200字")
+        self._voided_from_status = TransactionStatus.APPROVED
         self._transition(
             TransactionStatus.VOID, reviewer_id=self._reviewed_by_membership_id, reason=reason
         )
