@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.api.session import auth_store, session_token, verify_csrf
 from app.api.transactions import ReasonInput, RevisionInput, TransactionInput
@@ -42,16 +42,33 @@ Store = Annotated[PostgresChanges, Depends(store)]
 Key = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 
-class ProposalInput(RevisionInput):
-    proposed: TransactionInput
+class RefundInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount_cents: int = Field(strict=True, ge=1, le=9_999_999)
+    received_by_membership_id: UUID
+    agreement: str = Field(min_length=1, max_length=200)
+
+
+class PurposeInput(RevisionInput):
     reason: str = Field(min_length=1, max_length=200)
+    purpose: Literal["GENERAL", "REFUND"] = "GENERAL"
+    refund_metadata: RefundInput | None = None
+
+    @model_validator(mode="after")
+    def refund_matches_purpose(self):
+        if (self.purpose == "REFUND") != (self.refund_metadata is not None):
+            raise ValueError("退款用途必须填写完整资料，普通申请不能附退款资料")
+        return self
 
 
-class CreateInput(RevisionInput):
+class ProposalInput(PurposeInput):
+    proposed: TransactionInput
+
+
+class CreateInput(PurposeInput):
     base_version_id: UUID
     kind: Literal["CORRECTION", "VOID"] = "CORRECTION"
     proposed: TransactionInput | None = None
-    reason: str = Field(min_length=1, max_length=200)
 
     @model_validator(mode="after")
     def proposal_matches_kind(self):

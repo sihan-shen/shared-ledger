@@ -18,7 +18,12 @@ from app.domain.changes import (
 from app.domain.ledgers import MembershipRole
 from app.domain.transactions import TransactionStatus, TransactionVersion
 from app.storage.accounting import AccountingRepository
-from app.storage.change_repository import ChangeRepository, change_snapshot
+from app.storage.change_repository import (
+    ChangeRepository,
+    change_snapshot,
+    refund_data,
+    restore_refund,
+)
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import (
     RequestKeyConflict,
@@ -56,14 +61,20 @@ class PostgresChanges:
         )
 
     @staticmethod
-    def _authorize(ledger, actor, action, transaction, change=None, base=None):
+    def _authorize(ledger, actor, action, transaction, change=None, base=None, *, refund=False):
+        refund = refund or (change is not None and change.refund_metadata is not None)
         if action == "CREATE":
-            ledger.require_correction_applicant(
-                actor.user_id, transaction["created_by_membership_id"]
-            )
+            if refund:
+                ledger.require_admin(actor.user_id)
+            else:
+                ledger.require_correction_applicant(
+                    actor.user_id, transaction["created_by_membership_id"]
+                )
         elif action in ("EDIT", "WITHDRAW"):
             if actor.id != change.applicant_id:
                 raise PermissionError("只有申请人可编辑或撤回")
+            if action == "EDIT" and refund:
+                ledger.require_admin(actor.user_id)
         else:
             ledger.require_correction_reviewer(
                 actor.user_id, change.applicant_id, base.entered_by_membership_id
@@ -104,7 +115,8 @@ class PostgresChanges:
             "removed_left_relations": removed,
             "can_edit": pending
             and change.kind == ChangeKind.CORRECTION
-            and actor.id == change.applicant_id,
+            and actor.id == change.applicant_id
+            and (change.refund_metadata is None or MembershipRole.ADMIN in actor.roles),
             "can_withdraw": pending and actor.id == change.applicant_id,
             "can_approve": pending and independent,
             "can_reject": pending and independent,
@@ -178,10 +190,17 @@ class PostgresChanges:
         data=None,
         reason=None,
         kind="CORRECTION",
+        purpose="GENERAL",
+        refund_metadata=None,
     ):
         if action not in ("CREATE", "EDIT", "APPROVE", "REJECT", "WITHDRAW"):
             raise ValueError("未知申请操作")
         kind = ChangeKind(kind)
+        if purpose not in ("GENERAL", "REFUND") or (purpose == "REFUND") != (
+            refund_metadata is not None
+        ):
+            raise ValueError("退款用途与资料必须一致")
+        refund = restore_refund(refund_metadata)
         reason = reason.strip() if reason is not None else None
         if data is not None:
             data = {**data, "shares": sorted(data["shares"], key=lambda s: s["membership_id"])}
@@ -194,6 +213,8 @@ class PostgresChanges:
             "data": data,
             "reason": reason,
         }
+        if refund is not None:
+            command.update(purpose="REFUND", refund_metadata=refund_data(refund))
         if kind == ChangeKind.VOID:
             command["kind"] = kind.value
         with psycopg.connect(self._dsn) as connection:
@@ -223,7 +244,7 @@ class PostgresChanges:
                 }
             if action == "CREATE":
                 transaction = self._transaction(connection, ledger_id, transaction_id)
-                self._authorize(ledger, actor, action, transaction)
+                self._authorize(ledger, actor, action, transaction, refund=refund is not None)
                 try:
                     base = versions.load_locked(ledger_id, base_version_id)
                 except PermissionError:
@@ -243,6 +264,8 @@ class PostgresChanges:
                     if data is not None:
                         raise ValueError("作废申请不能修改原账内容")
                     proposed, removed = None, frozenset()
+                if refund:
+                    ledger.validate_refund(refund, base.content, kind, proposed)
                 attempt = connection.execute(
                     "SELECT COALESCE(max(attempt_no),0)+1 FROM "
                     "change_requests WHERE transaction_id=%s",
@@ -260,6 +283,7 @@ class PostgresChanges:
                     attempt,
                     removed_left_relations=removed,
                     kind=kind,
+                    refund_metadata=refund,
                 )
                 repository.insert(change)
                 before, base_before, result = None, None, None
@@ -283,12 +307,22 @@ class PostgresChanges:
                     removed = ledger.correction_removals(
                         base.content, change.proposed, proposed, change.removed_left_relations
                     )
-                    change = change.edit(actor.id, proposed, reason, removed)
+                    if refund:
+                        ledger.validate_refund(refund, base.content, change.kind, proposed)
+                    change = change.edit(actor.id, proposed, reason, removed, refund)
                 elif action == "APPROVE":
-                    ledger.require_correction_applicant(
-                        next(m.user_id for m in ledger.memberships if m.id == change.applicant_id),
-                        transaction["created_by_membership_id"],
+                    applicant_user_id = next(
+                        m.user_id for m in ledger.memberships if m.id == change.applicant_id
                     )
+                    if change.refund_metadata:
+                        ledger.require_admin(applicant_user_id)
+                        ledger.validate_refund(
+                            change.refund_metadata, base.content, change.kind, change.proposed
+                        )
+                    else:
+                        ledger.require_correction_applicant(
+                            applicant_user_id, transaction["created_by_membership_id"]
+                        )
                     base_before = audit_snapshot(base)
                     if change.kind == ChangeKind.VOID:
                         base.approve_void(change.reason)

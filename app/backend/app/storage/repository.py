@@ -369,6 +369,9 @@ def version_info(connection, ledger, actor, version):
         else None,
         "can_request_correction": can_request_change,
         "can_request_void": can_request_change,
+        "can_request_refund": can_request_change
+        and MembershipRole.ADMIN in actor.roles
+        and version.content.type == TransactionType.EXPENSE,
         "reviewed_at": reviewed_at,
         "voided_by_membership_id": voided_by,
         "voided_at": voided_at,

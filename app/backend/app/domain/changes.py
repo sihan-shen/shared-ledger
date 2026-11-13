@@ -5,7 +5,8 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from app.domain.transactions import TransactionContent
+from app.domain.allocations import MAX_TRANSACTION_CENTS
+from app.domain.transactions import TransactionContent, TransactionType
 
 
 class ChangeKind(StrEnum):
@@ -38,6 +39,39 @@ def relations(content):
 
 
 @dataclass(frozen=True, slots=True)
+class RefundDetails:
+    amount_cents: int
+    received_by_membership_id: UUID
+    agreement: str
+
+    def __post_init__(self):
+        if (
+            type(self.amount_cents) is not int
+            or not 1 <= self.amount_cents <= MAX_TRANSACTION_CENTS
+        ):
+            raise ValueError("退款金额必须为1至9,999,999整数分")
+        if not isinstance(self.received_by_membership_id, UUID):
+            raise ValueError("实际退款收款人必须使用成员身份ID")
+        object.__setattr__(self, "agreement", required_reason(self.agreement))
+
+    def validate_adjustment(self, base, kind, proposed):
+        if base.type != TransactionType.EXPENSE:
+            raise ValueError("退款必须针对原支出，不能调整收入")
+        amount = base.allocation_plan.amount_cents
+        if kind == ChangeKind.VOID:
+            if self.amount_cents != amount:
+                raise ValueError("全额退款必须等于当前支出金额")
+        elif proposed is None or (
+            proposed.type != base.type
+            or proposed.occurred_on != base.occurred_on
+            or proposed.category_id != base.category_id
+            or proposed.cash_actor_membership_id != base.cash_actor_membership_id
+            or self.amount_cents != amount - proposed.allocation_plan.amount_cents
+        ):
+            raise ValueError("部分退款须减少原支出且退款额等于减额，保留原日期、分类和付款人")
+
+
+@dataclass(frozen=True, slots=True)
 class ChangeRequest:
     id: UUID
     ledger_id: UUID
@@ -56,6 +90,7 @@ class ChangeRequest:
     decision_reason: str | None = None
     result_version_id: UUID | None = None
     kind: ChangeKind = ChangeKind.CORRECTION
+    refund_metadata: RefundDetails | None = None
 
     def __post_init__(self):
         if any(
@@ -76,6 +111,8 @@ class ChangeRequest:
                 raise ValueError("更正必须提供完整有效内容")
         elif self.proposed is not None or self.removed_left_relations:
             raise ValueError("作废申请不能修改原账内容或分配")
+        if self.refund_metadata is not None and not isinstance(self.refund_metadata, RefundDetails):
+            raise ValueError("退款资料无效")
         required_reason(self.reason)
         if not isinstance(self.status, ChangeStatus) or self.created_at.tzinfo is None:
             raise ValueError("申请状态或时间无效")
@@ -127,17 +164,20 @@ class ChangeRequest:
         if self.status != ChangeStatus.PENDING:
             raise ChangeConflict("此申请已终结；如需重提请发起新申请")
 
-    def edit(self, actor_id, proposed, reason, removed_relations):
+    def edit(self, actor_id, proposed, reason, removed_relations, refund_metadata=None):
         if actor_id != self.applicant_id:
             raise PermissionError("只有申请人可编辑")
         self.require_pending()
         if self.kind != ChangeKind.CORRECTION:
             raise ValueError("作废申请如需修改原因，请撤回后新建申请")
+        if (self.refund_metadata is None) != (refund_metadata is None):
+            raise ValueError("不能在编辑时更换普通／退款用途")
         if proposed.type != self.proposed.type:
             raise ValueError("不能改变收支类型")
         return replace(
             self,
             proposed=proposed,
+            refund_metadata=refund_metadata,
             reason=required_reason(reason),
             removed_left_relations=frozenset(removed_relations),
             row_revision=self.row_revision + 1,

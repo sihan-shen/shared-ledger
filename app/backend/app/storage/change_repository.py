@@ -7,7 +7,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.domain.allocations import Allocation, AllocationPlan
-from app.domain.changes import ChangeKind, ChangeRequest, ChangeStatus
+from app.domain.changes import ChangeKind, ChangeRequest, ChangeStatus, RefundDetails
 from app.domain.transactions import TransactionContent, TransactionType
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import RevisionConflict
@@ -43,6 +43,28 @@ def restore_content(data):
     )
 
 
+def refund_data(details):
+    return (
+        {
+            "amount_cents": details.amount_cents,
+            "received_by_membership_id": str(details.received_by_membership_id),
+            "agreement": details.agreement,
+        }
+        if details
+        else None
+    )
+
+
+def restore_refund(data):
+    return (
+        RefundDetails(
+            data["amount_cents"], UUID(data["received_by_membership_id"]), data["agreement"]
+        )
+        if data is not None
+        else None
+    )
+
+
 def change_snapshot(change):
     return {
         "id": str(change.id),
@@ -51,6 +73,8 @@ def change_snapshot(change):
         "base_version_id": str(change.base_version_id),
         "applicant_id": str(change.applicant_id),
         "kind": change.kind.value,
+        "purpose": "REFUND" if change.refund_metadata else "GENERAL",
+        "refund_metadata": refund_data(change.refund_metadata),
         "proposed": content_data(change.proposed) if change.proposed else None,
         "reason": change.reason,
         "created_at": change.created_at.isoformat(),
@@ -86,6 +110,7 @@ class ChangeRepository:
                 **row,
                 "proposed": restore_content(row["proposed"]) if row["proposed"] else None,
                 "kind": ChangeKind(row["kind"]),
+                "refund_metadata": restore_refund(row["refund_metadata"]),
                 "status": ChangeStatus(row["status"]),
                 "removed_left_relations": frozenset(
                     (UUID(r["membership_id"]), r["role"]) for r in row["removed_left_relations"]
@@ -99,13 +124,14 @@ class ChangeRepository:
             Jsonb(row["proposed"]) if row["proposed"] is not None else None,
             Jsonb(row["removed_left_relations"]),
         )
+        row["refund_metadata"] = Jsonb(row["refund_metadata"]) if row["refund_metadata"] else None
         self.connection.execute(
             "INSERT INTO change_requests (id,ledger_id,transaction_id,base_version_id,applicant_id,"
             "proposed,reason,created_at,attempt_no,status,row_revision,"
-            "kind,removed_left_relations) VALUES "
+            "kind,removed_left_relations,refund_metadata) VALUES "
             "(%(id)s,%(ledger_id)s,%(transaction_id)s,%(base_version_id)s,%(applicant_id)s,"
             "%(proposed)s,%(reason)s,%(created_at)s,%(attempt_no)s,%(status)s,%(row_revision)s,"
-            "%(kind)s,%(removed_left_relations)s)",
+            "%(kind)s,%(removed_left_relations)s,%(refund_metadata)s)",
             row,
         )
 
@@ -114,11 +140,13 @@ class ChangeRepository:
         row.update(
             proposed=Jsonb(row["proposed"]) if row["proposed"] is not None else None,
             removed_left_relations=Jsonb(row["removed_left_relations"]),
+            refund_metadata=Jsonb(row["refund_metadata"]) if row["refund_metadata"] else None,
             expected_revision=expected_revision,
         )
         result = self.connection.execute(
             "UPDATE change_requests SET proposed=%(proposed)s,reason=%(reason)s,status=%(status)s,"
             "row_revision=%(row_revision)s,removed_left_relations=%(removed_left_relations)s,"
+            "refund_metadata=%(refund_metadata)s,"
             "handled_by=%(handled_by)s,handled_at=%(handled_at)s,"
             "decision_reason=%(decision_reason)s,"
             "result_version_id=%(result_version_id)s WHERE id=%(id)s AND ledger_id=%(ledger_id)s "

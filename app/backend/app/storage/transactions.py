@@ -60,6 +60,7 @@ class PostgresTransactions:
                 "008_void_unapproved.sql",
                 "009_corrections.sql",
                 "010_approved_void.sql",
+                "011_refunds.sql",
             )
             if versions != [(number,) for number in range(1, len(versions) + 1)] or len(
                 versions
