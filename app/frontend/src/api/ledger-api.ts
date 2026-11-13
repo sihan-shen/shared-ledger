@@ -69,6 +69,7 @@ export interface TransactionInfo {
   pending_change_request_id: string | null;
   can_request_correction: boolean;
   can_request_void: boolean;
+  can_request_refund: boolean;
   transaction_created_at: string | null;
   entered_by_membership_id: string;
   type: "EXPENSE" | "INCOME";
@@ -104,8 +105,10 @@ export interface TransactionCommand {
   expected_revision?: number;
   reason?: string;
 }
+export interface RefundDetails { amount_cents: number; received_by_membership_id: string; agreement: string; }
 export interface ChangeInfo {
   id: string; transaction_id: string; base_version_id: string; applicant_id: string;
+  purpose: "GENERAL" | "REFUND"; refund_metadata: RefundDetails | null;
   kind: "CORRECTION" | "VOID"; proposed: TransactionInput | null; reason: string; created_at: string; attempt_no: number;
   status: "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN"; row_revision: number;
   removed_left_relations: { membership_id: string; role: "CASH" | "SHARE" }[];
@@ -116,7 +119,7 @@ export interface ChangeInfo {
 export interface ChangeCommand {
   key: string; action: "CREATE" | "EDIT" | "APPROVE" | "REJECT" | "WITHDRAW";
   transaction_id?: string; request_id?: string; base_version_id?: string;
-  expected_revision: number; data?: TransactionInput; reason?: string; kind?: "CORRECTION" | "VOID";
+  expected_revision: number; data?: TransactionInput; reason?: string; kind?: "CORRECTION" | "VOID"; purpose?: "GENERAL" | "REFUND"; refund_metadata?: RefundDetails;
 }
 
 export interface LedgerFigures {
@@ -267,9 +270,10 @@ export class LedgerApi {
     const root = `/ledgers/${encodeURIComponent(ledgerId)}`;
     const target = `${root}/change-requests/${encodeURIComponent(command.request_id ?? "")}`;
     const headers = {"Idempotency-Key": command.key};
+    const refund = command.purpose ? {purpose:command.purpose,refund_metadata:command.refund_metadata} : {};
     if (command.action === "CREATE") return this.request<ChangeInfo>(`${root}/transactions/${encodeURIComponent(command.transaction_id ?? "")}/change-requests`,
-      {base_version_id:command.base_version_id,expected_revision:command.expected_revision,proposed:command.data,reason:command.reason,...(command.kind ? {kind:command.kind} : {})},headers);
-    if (command.action === "EDIT") return this.request<ChangeInfo>(target,{expected_revision:command.expected_revision,proposed:command.data,reason:command.reason},headers,"PATCH");
+      {base_version_id:command.base_version_id,expected_revision:command.expected_revision,proposed:command.data,reason:command.reason,...(command.kind ? {kind:command.kind} : {}),...refund},headers);
+    if (command.action === "EDIT") return this.request<ChangeInfo>(target,{expected_revision:command.expected_revision,proposed:command.data,reason:command.reason,...refund},headers,"PATCH");
     return this.request<ChangeInfo>(`${target}/${command.action.toLowerCase()}`,{expected_revision:command.expected_revision,...(command.reason === undefined ? {} : {reason:command.reason})},headers);
   }
   writeTransaction(ledgerId: string, command: TransactionCommand) {

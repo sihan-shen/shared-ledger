@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { errorMessage, type CategoryInfo, type ChangeCommand, type ChangeInfo, type LedgerInfo, type MemberInfo, type TransactionInfo, type TransactionInput } from "@/api/ledger-api";
+import { errorMessage, type CategoryInfo, type ChangeCommand, type ChangeInfo, type LedgerInfo, type MemberInfo, type TransactionInfo, type TransactionInput, type RefundDetails } from "@/api/ledger-api";
 import { ConfirmAction } from "@/components/domain/confirm-action";
 import { CorrectionComparison } from "@/components/domain/correction-comparison";
 import { PendingWriteStatus } from "@/components/domain/pending-write-status";
@@ -34,30 +34,60 @@ function useContext(ledgerId: string, versionId: string | undefined, requestId: 
   return {data,error};
 }
 
-export function ChangeEntryPage({resubmit=false,voidRequest=false}: {resubmit?: boolean; voidRequest?: boolean}) {
+export function ChangeEntryPage({resubmit=false,voidRequest=false,refundRequest=false}: {resubmit?: boolean; voidRequest?: boolean; refundRequest?: boolean}) {
   const {ledgerId="",versionId,requestId}=useParams();const navigate=useNavigate();
   const [revision,setRevision]=useState(0);const {data,error}=useContext(ledgerId,versionId,requestId,revision,resubmit);
   const edit=!!requestId&&!resubmit;
-  const request=useChangeCommand(ledgerId,edit ? requestId! : resubmit ? `resubmit:${requestId}` : `new:${voidRequest ? "void:" : ""}${versionId}`,
+  const request=useChangeCommand(ledgerId,edit ? requestId! : resubmit ? `resubmit:${requestId}` : `new:${refundRequest ? "refund:" : voidRequest ? "void:" : ""}${versionId}`,
     value => navigate(`/ledgers/${ledgerId}/changes/${value.id}`,{replace:true}));
   const initial=request.pending?.data ?? data?.change?.proposed ?? (data ? asInput(data.base) : undefined);
   const initialReason=request.pending?.reason ?? data?.change?.reason ?? "";
+  const isRefund=refundRequest || data?.change?.purpose==="REFUND";
   const isVoid=voidRequest || data?.change?.kind==="VOID";
-  const allowed=data && (edit ? data.change?.can_edit : isVoid ? data.base.can_request_void : data.base.can_request_correction);
+  const allowed=data && (edit ? data.change?.can_edit : isRefund ? data.base.can_request_refund : isVoid ? data.base.can_request_void : data.base.can_request_correction);
   return <div className="page-stack">
     <Link to={`/ledgers/${ledgerId}/changes`} className="text-sm text-primary underline">← 更正／作废申请</Link>
-    <h1 className="page-title">{isVoid ? "申请作废生效记录" : edit ? "编辑待处理更正" : "发起更正申请"}</h1>
+    <h1 className="page-title">{isRefund ? "商家退款原支出调整" : isVoid ? "申请作废生效记录" : edit ? "编辑待处理更正" : "发起更正申请"}</h1>
     <p className="text-sm text-muted-foreground">处理前原账继续生效。所有申请须独立审核：更正通过后生成新版本，作废通过后整笔退出正式计算；原记录和已确认还款保留。</p>
     <PendingWriteStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry}/>
     {error && <p role="alert" className="text-destructive">{error}</p>}
     <Button variant="outline" className="self-start" onClick={() => setRevision(n => n+1)}>重新读取依据和权限</Button>
-    {!data ? !error&&<p role="status">正在读取更正依据…</p> : !allowed ? <p>当前不能发起或修改此申请，请读取当前生效版本／待处理申请。</p> : isVoid ? <VoidProposal base={data.base} initialReason={initialReason} disabled={request.busy||!!request.pending} onSave={reason => request.run({action:"CREATE",kind:"VOID",transaction_id:data.base.transaction_id,base_version_id:data.base.id,expected_revision:data.base.row_revision,reason})}/> : <ProposalEditor key={`${data.change?.row_revision ?? data.base.id}:${revision}`}
+    {!data ? !error&&<p role="status">正在读取更正依据…</p> : !allowed ? <p>当前不能发起或修改此申请，请读取当前生效版本／待处理申请。</p> : isRefund ? <RefundEditor key={`${data.change?.row_revision ?? data.base.id}:${revision}`} data={data} initial={initial!} initialReason={initialReason} initialRefund={request.pending?.refund_metadata ?? data.change?.refund_metadata ?? undefined} fullInitially={(request.pending?.kind ?? data.change?.kind)==="VOID"} edit={edit} disabled={request.busy||!!request.pending} onSave={(kind,proposed,reason,refund) => request.run(edit ? {action:"EDIT",request_id:requestId,expected_revision:data.change!.row_revision,data:proposed,reason,purpose:"REFUND",refund_metadata:refund} : {action:"CREATE",kind,transaction_id:data.base.transaction_id,base_version_id:data.base.id,expected_revision:data.base.row_revision,data:proposed,reason,purpose:"REFUND",refund_metadata:refund})}/> : isVoid ? <VoidProposal base={data.base} initialReason={initialReason} disabled={request.busy||!!request.pending} onSave={reason => request.run({action:"CREATE",kind:"VOID",transaction_id:data.base.transaction_id,base_version_id:data.base.id,expected_revision:data.base.row_revision,reason})}/> : <ProposalEditor key={`${data.change?.row_revision ?? data.base.id}:${revision}`}
       data={data} initial={initial!} initialReason={initialReason} edit={edit} resubmit={resubmit}
       disabled={request.busy||!!request.pending} onSave={(proposed,reason) => {
         request.run(edit ? {action:"EDIT",request_id:requestId,expected_revision:data.change!.row_revision,data:proposed,reason}
           : {action:"CREATE",transaction_id:data.base.transaction_id,base_version_id:data.base.id,expected_revision:data.base.row_revision,data:proposed,reason});
       }}/> }
   </div>;
+}
+
+function RefundEditor({data,initial,initialReason,initialRefund,fullInitially,edit,disabled,onSave}: {
+  data: Context; initial: TransactionInput; initialReason: string; initialRefund?: RefundDetails;
+  fullInitially: boolean; edit: boolean; disabled: boolean;
+  onSave:(kind:"CORRECTION"|"VOID",proposed:TransactionInput|undefined,reason:string,refund:RefundDetails)=>void;
+}) {
+  const [full,setFull]=useState(fullInitially);const [reason,setReason]=useState(initialReason);
+  const [receiver,setReceiver]=useState(initialRefund?.received_by_membership_id??data.base.cash_actor_membership_id);
+  const [agreement,setAgreement]=useState(initialRefund?.agreement??"");const [error,setError]=useState("");
+  const base=data.base;const eligible=data.members.filter(m=>m.status==="ACTIVE"||m.id===base.cash_actor_membership_id||base.allocations.some(a=>a.membership_id===m.id));
+  function save(proposed?: TransactionInput) {
+    if(disabled)return;setError("");const amount=base.amount_cents-(proposed?.amount_cents??0);
+    if(amount<=0||!eligible.some(m=>m.id===receiver)||!reason.trim()||!agreement.trim()||Array.from(reason.trim()).length>200||Array.from(agreement.trim()).length>200){setError("请减少原支出，选择实际收款人，并填写1～200字原因和已达成的协商结论。");return;}
+    onSave(full?"VOID":"CORRECTION",proposed,reason.trim(),{amount_cents:amount,received_by_membership_id:receiver,agreement:agreement.trim()});
+  }
+  const fields=<>
+    <div className="grid gap-2"><Label htmlFor="refund-receiver">商家退款实际收款人</Label><select id="refund-receiver" className="h-10 rounded-md border bg-background px-3" value={receiver} onChange={e=>setReceiver(e.target.value)} required>{eligible.map(m=><option key={m.id} value={m.id}>{m.display_name??"历史成员"}{m.status==="LEFT"&&"（原账历史成员）"}</option>)}</select></div>
+    <div className="grid gap-2"><Label htmlFor="refund-reason">退款原因</Label><Textarea id="refund-reason" required value={reason} onChange={e=>setReason(e.target.value)}/></div>
+    <div className="grid gap-2"><Label htmlFor="refund-agreement">已达成的线下协商结论</Label><Textarea id="refund-agreement" required value={agreement} onChange={e=>setAgreement(e.target.value)}/></div>
+  </>;
+  return <section className="grid gap-5 rounded-md border bg-card p-5">
+    <p>原支出 V{base.version_no} · {formatMoney(base.amount_cents)} · {base.occurred_on}</p>
+    <p className="text-sm text-muted-foreground">仅在商家已退款且相关成员协商一致后提交。退款额为原额减去退款后支出；保持原日期、分类及付款人。原确认还款保留，成员间实际退钱另记反向还款，不另记退款收入。</p>
+    <label className="flex min-h-10 items-center gap-2"><input type="checkbox" checked={full} disabled={disabled||edit} onChange={e=>setFull(e.target.checked)}/>全额退款，申请作废原支出</label>
+    {full ? <form className="grid gap-4" onSubmit={e=>{e.preventDefault();save();}}><p>本次退款 {formatMoney(base.amount_cents)}；原全部承担退出计算，不恢复原账。</p><fieldset disabled={disabled} className="grid gap-4">{fields}</fieldset><Button type="submit" disabled={disabled}>提交全额退款作废申请</Button></form>
+      : <TransactionForm members={data.members} categories={data.categories} cashActorId={base.cash_actor_membership_id} type="EXPENSE" initial={{...initial,type:"EXPENSE",occurred_on:base.occurred_on,category_id:base.category_id,cash_actor_membership_id:base.cash_actor_membership_id}} disabled={disabled} historical={{base:asInput(base),removed:edit ? data.change!.removed_left_relations : []}} adjustmentOnly amountLabel="退款后支出金额（元）" submitLabel={edit?"保存退款更正申请":"提交部分退款更正申请"} helpText="请填写退款后的完整承担结果；独立审核通过前仍按原账计算。" onSave={save}>{fields}</TransactionForm>}
+    {error&&<p role="alert" className="text-destructive">{error}</p>}
+  </section>;
 }
 
 function VoidProposal({base,initialReason,disabled,onSave}: {
@@ -111,11 +141,12 @@ export function ChangeDetailPage() {
     {notice&&<p role="status">{notice}</p>}{localError&&<p role="alert" className="text-destructive">{localError}</p>}{error&&<p role="alert" className="text-destructive">{error}</p>}
     <Button variant="outline" className="self-start" disabled={request.busy} onClick={()=>setRevision(n=>n+1)}>刷新申请与权限</Button>
     {!data||!change ? !error&&<p role="status">正在读取申请…</p> : <>
-      <section className="grid gap-3 rounded-md border bg-card p-5"><h2 className="section-title">第 {change.attempt_no} 次{label}申请 · {statuses[change.status]}</h2>
+      <section className="grid gap-3 rounded-md border bg-card p-5"><h2 className="section-title">第 {change.attempt_no} 次{change.purpose==="REFUND"&&"退款"}{label}申请 · {statuses[change.status]}</h2>
         <p>申请人：{name(change.applicant_id)} · {time(change.created_at)}</p><p className="whitespace-pre-wrap">{label}原因：{change.reason}</p>
         {change.handled_by&&<p>处理人：{name(change.handled_by)} · {time(change.handled_at!)}</p>}{change.decision_reason&&<p className="whitespace-pre-wrap">处理说明：{change.decision_reason}</p>}
         <p className="text-sm text-muted-foreground">审核员须同时不同于申请人和依据版本录入人。申请未通过时原账继续有效。</p>
       </section>
+      {change.refund_metadata&&<section className="grid gap-3 rounded-md border bg-card p-5"><h2 className="section-title">商家退款资料（仅管理员发起）</h2><p>退款金额：{formatMoney(change.refund_metadata.amount_cents)} · 实际收款人：{name(change.refund_metadata.received_by_membership_id)}</p><p className="whitespace-pre-wrap">协商结论：{change.refund_metadata.agreement}</p><p className="text-sm text-muted-foreground">下方为退款后的承担结果；全额退款时全部承担作废。已确认真实还款保留，实际退钱另记反向还款，不新增退款收入。</p></section>}
       {change.proposed ? <CorrectionComparison base={data.base} proposed={change.proposed} members={data.members} categories={data.categories}/> : <section className="grid gap-3 rounded-md border bg-card p-5"><h2 className="section-title">整笔作废范围</h2><p>V{data.base.version_no} · {data.base.type==="INCOME" ? "收入" : "支出"} {formatMoney(data.base.amount_cents)} · {data.base.occurred_on}</p><p className="whitespace-pre-wrap">{data.base.note||"未填写说明"}</p><p>通过后整笔退出正式金额和余额计算，原内容、分配及真实已确认还款保留；不能恢复。</p><Link to={`/ledgers/${ledgerId}/transactions/${data.base.id}`} className="text-primary underline">查看原记录完整内容与分配</Link></section>}
       <div className="flex flex-wrap gap-3">
         {change.can_edit&&<Button asChild variant="outline" disabled={disabled}><Link to={`/ledgers/${ledgerId}/changes/${requestId}/edit`} onClick={e=>{if(disabled)e.preventDefault();}}>编辑拟议内容</Link></Button>}
@@ -137,7 +168,7 @@ export function ChangeListPage() {
   return <div className="page-stack"><Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline">← 收支与审核</Link><h1 className="page-title">更正／作废申请与审核</h1>
     <div className="flex flex-wrap items-center gap-3"><Label htmlFor="change-view">申请范围</Label><select id="change-view" className="h-10 rounded-md border bg-background px-3" value={view} onChange={e=>{setView(e.target.value);setOffset(0);}}><option value="all">全部有权申请</option><option value="mine">我发起的</option><option value="pending">待我审核</option></select><Button variant="outline" onClick={()=>setRevision(n=>n+1)}>刷新申请列表</Button></div>
     {error&&<p role="alert" className="text-destructive">{error}</p>}{!data ? !error&&<p role="status">正在读取申请…</p> : <>
-      {!data.items.length&&<p>暂无此范围内申请。</p>}{data.items.map(c=><Link key={c.id} to={`/ledgers/${ledgerId}/changes/${c.id}`} className="grid gap-2 rounded-md border bg-card p-5"><strong>第 {c.attempt_no} 次{c.kind==="VOID" ? "作废" : "更正"} · {statuses[c.status]}</strong><p>V{c.base_version.version_no} · {formatMoney(c.base_version.amount_cents)} → {c.proposed ? formatMoney(c.proposed.amount_cents) : "整笔退出计算"}</p><p className="break-words text-sm">{c.reason}</p></Link>)}
+      {!data.items.length&&<p>暂无此范围内申请。</p>}{data.items.map(c=><Link key={c.id} to={`/ledgers/${ledgerId}/changes/${c.id}`} className="grid gap-2 rounded-md border bg-card p-5"><strong>第 {c.attempt_no} 次{c.purpose==="REFUND"&&"退款"}{c.kind==="VOID" ? "作废" : "更正"} · {statuses[c.status]}</strong><p>V{c.base_version.version_no} · {formatMoney(c.base_version.amount_cents)} → {c.proposed ? formatMoney(c.proposed.amount_cents) : "整笔退出计算"}</p><p className="break-words text-sm">{c.reason}</p></Link>)}
       <div className="flex gap-3"><Button variant="outline" disabled={!offset} onClick={()=>setOffset(n=>Math.max(0,n-50))}>上一页</Button><Button variant="outline" disabled={data.next_offset===null} onClick={()=>setOffset(data.next_offset!)}>下一页</Button></div>
     </>}
   </div>;

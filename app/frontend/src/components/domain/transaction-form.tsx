@@ -7,10 +7,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { beijingToday, isValidOccurredOn } from "@/lib/dates";
 import { formatMoney, parseMoney, splitEqually } from "@/lib/money";
 
-export function TransactionForm({ members, categories, cashActorId, type, initial, disabled, onSave, historical, submitLabel = "保存草稿内容", helpText = "保存后可检查详情并提交审核。审核通过前不计入正式金额。", children }: {
+export function TransactionForm({ members, categories, cashActorId, type, initial, disabled, onSave, historical, adjustmentOnly = false, amountLabel, submitLabel = "保存草稿内容", helpText = "保存后可检查详情并提交审核。审核通过前不计入正式金额。", children }: {
   members: MemberInfo[]; categories: CategoryInfo[]; cashActorId: string; type: TransactionType;
   initial?: TransactionInput; disabled: boolean; onSave: (data: TransactionInput) => void;
   historical?: { base: TransactionInput; removed: {membership_id: string; role: "CASH" | "SHARE"}[] };
+  adjustmentOnly?: boolean; amountLabel?: string;
   submitLabel?: string; helpText?: string; children?: ReactNode;
 }) {
   const income = type === "INCOME";
@@ -67,10 +68,10 @@ export function TransactionForm({ members, categories, cashActorId, type, initia
     {income && <p className="text-sm text-muted-foreground">用于共同物品出售、活动补贴等收入。商家退还原消费金额应对原支出办理退款更正。</p>}
     {historical && <p className="text-sm text-muted-foreground">退出成员仅可保留原经手或分配关系，移除后不可再选。原停用分类可以保留。</p>}
     <fieldset disabled={disabled} className="grid min-w-0 gap-5">
-      <div className="grid gap-2"><Label htmlFor="transaction-amount">{label}金额（元）</Label><Input id="transaction-amount" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} required /></div>
-      <div className="grid gap-2"><Label htmlFor="transaction-date">发生日期</Label><Input id="transaction-date" type="date" value={occurredOn} max={beijingToday()} onChange={e => setOccurredOn(e.target.value)} required /></div>
-      <div className="grid gap-2"><Label htmlFor="transaction-category">{label}分类</Label><select id="transaction-category" className={selectStyle} value={category} onChange={e => setCategory(e.target.value)} required><option value="">请选择</option>{categories.filter(c => c.type === type).map(c => <option key={c.id} value={c.id} disabled={!c.enabled && historical?.base.category_id !== c.id}>{c.name ?? "未记录名称"}{!c.enabled && (historical?.base.category_id === c.id ? "（已停用，可保留）" : "（已停用）")}</option>)}</select></div>
-      <div className="grid gap-2"><Label htmlFor="transaction-cash-actor">实际{cashRole}</Label><select id="transaction-cash-actor" className={selectStyle} value={cashActor} onChange={e => {markRemoved(cashActor,"CASH");setCashActor(e.target.value);}} required>{members.map(m => <option key={m.id} value={m.id} disabled={!allowed(m,"CASH")}>{m.display_name ?? "历史成员"}{m.status !== "ACTIVE" && (allowed(m,"CASH") ? "（历史经手人）" : "（已退出，不可选择）")}</option>)}</select></div>
+      <div className="grid gap-2"><Label htmlFor="transaction-amount">{amountLabel ?? `${label}金额（元）`}</Label><Input id="transaction-amount" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} required /></div>
+      <div className="grid gap-2"><Label htmlFor="transaction-date">发生日期</Label><Input id="transaction-date" disabled={adjustmentOnly} type="date" value={occurredOn} max={beijingToday()} onChange={e => setOccurredOn(e.target.value)} required /></div>
+      <div className="grid gap-2"><Label htmlFor="transaction-category">{label}分类</Label><select id="transaction-category" disabled={adjustmentOnly} className={selectStyle} value={category} onChange={e => setCategory(e.target.value)} required><option value="">请选择</option>{categories.filter(c => c.type === type).map(c => <option key={c.id} value={c.id} disabled={!c.enabled && historical?.base.category_id !== c.id}>{c.name ?? "未记录名称"}{!c.enabled && (historical?.base.category_id === c.id ? "（已停用，可保留）" : "（已停用）")}</option>)}</select></div>
+      <div className="grid gap-2"><Label htmlFor="transaction-cash-actor">实际{cashRole}</Label><select id="transaction-cash-actor" disabled={adjustmentOnly} className={selectStyle} value={cashActor} onChange={e => {markRemoved(cashActor,"CASH");setCashActor(e.target.value);}} required>{members.map(m => <option key={m.id} value={m.id} disabled={!allowed(m,"CASH")}>{m.display_name ?? "历史成员"}{m.status !== "ACTIVE" && (allowed(m,"CASH") ? "（历史经手人）" : "（已退出，不可选择）")}</option>)}</select></div>
       <div className="grid gap-2"><Label htmlFor="transaction-note">说明（可选）</Label><Textarea id="transaction-note" value={note} onChange={e => setNote(e.target.value)} /><p className="text-xs text-muted-foreground">{Array.from(note).length}/200字</p></div>
       <div className="grid gap-2"><Label htmlFor="transaction-mode">{allocation}方式</Label><select id="transaction-mode" className={selectStyle} value={mode} onChange={e => setMode(e.target.value as typeof mode)}><option value="EQUAL">平均{allocation}</option><option value="SPECIFIED">指定金额</option></select></div>
       <div className="grid gap-3"><p className="text-sm font-medium">{shareRole}（可不含{cashRole}）</p>

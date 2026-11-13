@@ -152,6 +152,7 @@ export function TransactionDetailPage() {
         <Link to={`/ledgers/${ledgerId}/changes?transaction=${version.transaction_id}`}>更正／作废申请记录</Link>
         {version.current_version_id && version.current_version_id !== version.id && <Link to={`/ledgers/${ledgerId}/transactions/${version.current_version_id}`}>查看当前生效版本</Link>}
         {version.pending_change_request_id && <Link to={`/ledgers/${ledgerId}/changes/${version.pending_change_request_id}`}>查看待处理申请</Link>}
+        {version.can_request_refund && <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/refund`}>登记商家退款调整</Link>}
         {version.can_request_void && <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/void-request`}>申请作废生效记录</Link>}
         {version.can_request_correction && <Link to={`/ledgers/${ledgerId}/transactions/${versionId}/correction`}>发起更正申请</Link>}
       </div>
