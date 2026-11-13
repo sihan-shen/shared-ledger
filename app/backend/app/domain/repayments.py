@@ -5,6 +5,8 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
+from app.domain.limits import MAX_REASON_CHARS
+
 
 class SettlementConflict(ValueError):
     """Current balances or repayment state no longer permit the requested action."""
@@ -34,16 +36,19 @@ class Repayment:
     trigger_audit_id: UUID | None = None
 
     def __post_init__(self):
-        if any(
-            not isinstance(v, UUID) for v in (self.id, self.ledger_id, self.payer_id, self.payee_id)
-        ):
-            raise ValueError("还款须使用有效的账本和双方成员ID")
+        self._require_parties()
+        self._require_lifecycle()
+        self._require_reason()
+
+    def _require_parties(self):
         if self.payer_id == self.payee_id:
             raise ValueError("不能向自己还款")
         if type(self.amount_cents) is not int or self.amount_cents <= 0:
             raise ValueError("还款金额必须为正整数分")
         if type(self.row_revision) is not int or self.row_revision < 1:
             raise ValueError("修订号必须为正整数")
+
+    def _require_lifecycle(self):
         if (
             not isinstance(self.status, RepaymentStatus)
             or not isinstance(self.created_at, datetime)
@@ -75,11 +80,13 @@ class Repayment:
             raise ValueError("撤销类型与状态不一致")
         if (self.trigger_audit_id is not None) != (self.cancellation_kind == "BALANCE_CHANGE"):
             raise ValueError("自动撤销必须关联余额变更操作")
+
+    def _require_reason(self):
         if self.status in (RepaymentStatus.REJECTED, RepaymentStatus.CANCELLED):
             if (
                 not isinstance(self.reason, str)
                 or not self.reason.strip()
-                or len(self.reason) > 200
+                or len(self.reason) > MAX_REASON_CHARS
             ):
                 raise ValueError("拒绝或撤销原因须为1至200字")
         elif self.reason is not None:

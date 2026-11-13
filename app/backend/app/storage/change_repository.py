@@ -1,5 +1,6 @@
 """Correction proposal mapping and audits on the caller's transaction."""
 
+from dataclasses import dataclass
 from datetime import date
 from uuid import UUID, uuid4
 
@@ -11,6 +12,13 @@ from app.domain.changes import ChangeKind, ChangeRequest, ChangeStatus, RefundDe
 from app.domain.transactions import TransactionContent, TransactionType
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import RevisionConflict
+
+
+@dataclass(frozen=True, slots=True)
+class AuditSnapshots:
+    before: dict | None = None
+    base_after: dict | None = None
+    result: dict | None = None
 
 
 def content_data(content):
@@ -156,7 +164,8 @@ class ChangeRepository:
         if result.rowcount != 1:
             raise RevisionConflict("申请已变化，请刷新后重试")
 
-    def audit(self, change, actor, action, before, *, base_after=None, result=None):
+    def audit(self, change, actor, action, snapshots: AuditSnapshots):
+        before, base_after, result = snapshots.before, snapshots.base_after, snapshots.result
         operation_id = uuid4()
         after = {"request": change_snapshot(change)}
         if base_after is not None:

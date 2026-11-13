@@ -7,6 +7,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from app.domain.allocations import AllocationPlan
+from app.domain.limits import MAX_NOTE_CHARS, MAX_REASON_CHARS
 
 
 class TransactionType(StrEnum):
@@ -22,6 +23,11 @@ class TransactionStatus(StrEnum):
     WITHDRAWN = "WITHDRAWN"
     VOID = "VOID"
     SUPERSEDED = "SUPERSEDED"
+
+
+def require_recordable_date(occurred_on: date) -> None:
+    if occurred_on > datetime.now(ZoneInfo("Asia/Shanghai")).date():
+        raise ValueError("发生日期不能晚于北京时间今天")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,16 +49,23 @@ class TransactionContent:
             raise ValueError("收支类型必须为支出或收入")
         if type(self.occurred_on) is not date:
             raise ValueError("发生日期必须为有效日期")
-        if self.occurred_on > datetime.now(ZoneInfo("Asia/Shanghai")).date():
-            raise ValueError("发生日期不能晚于北京时间今天")
         if not isinstance(self.category_id, UUID):
             raise ValueError("分类必须使用分类ID")
         if not isinstance(self.cash_actor_membership_id, UUID):
             raise ValueError("付款或收款人必须使用成员身份ID")
         if not isinstance(self.allocation_plan, AllocationPlan):
             raise ValueError("必须提供有效的分配方案")
-        if not isinstance(self.note, str) or len(self.note) > 200:
+        if not isinstance(self.note, str) or len(self.note) > MAX_NOTE_CHARS:
             raise ValueError("说明最多200字，可留空")
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionState:
+    status: TransactionStatus
+    row_revision: int
+    reviewed_by_membership_id: UUID | None = None
+    reason: str | None = None
+    voided_from_status: TransactionStatus | None = None
 
 
 class TransactionVersion:
@@ -74,7 +87,6 @@ class TransactionVersion:
             raise ValueError("账本、版本和录入人必须使用有效ID")
         if not isinstance(content, TransactionContent):
             raise ValueError("必须提供有效收支内容")
-        content.validate()
         self._id = id
         self._ledger_id = ledger_id
         self._entered_by_membership_id = entered_by_membership_id
@@ -93,13 +105,14 @@ class TransactionVersion:
         content: TransactionContent,
         *,
         ledger_id: UUID,
-        status: TransactionStatus,
-        row_revision: int,
-        reviewed_by_membership_id: UUID | None = None,
-        reason: str | None = None,
-        voided_from_status: TransactionStatus | None = None,
+        state: TransactionState,
     ) -> "TransactionVersion":
         """Reconstitute validated saved state without replaying business commands."""
+        status = state.status
+        row_revision = state.row_revision
+        reviewed_by_membership_id = state.reviewed_by_membership_id
+        reason = state.reason
+        voided_from_status = state.voided_from_status
         if not isinstance(status, TransactionStatus):
             raise ValueError("收支状态无效")
         if type(row_revision) is not int or row_revision < 1:
@@ -129,7 +142,7 @@ class TransactionVersion:
             TransactionStatus.VOID,
         ):
             reason = version._required_reason(reason)
-            if status == TransactionStatus.VOID and len(reason) > 200:
+            if status == TransactionStatus.VOID and len(reason) > MAX_REASON_CHARS:
                 raise ValueError("作废原因最多200字")
         elif reason is not None:
             raise ValueError("当前状态不能有驳回或撤回原因")
@@ -181,7 +194,6 @@ class TransactionVersion:
         self._require_editable()
         if not isinstance(content, TransactionContent):
             raise ValueError("必须提供有效收支内容")
-        content.validate()
         if content.type != self._content.type:
             raise ValueError("不能将已有支出改为收入或将收入改为支出")
         self._content = content
@@ -190,7 +202,6 @@ class TransactionVersion:
     def submit(self, actor_id: UUID) -> None:
         self._require_owner(actor_id)
         self._require_editable()
-        self._content.validate()
         self._transition(TransactionStatus.PENDING)
 
     def withdraw(self, actor_id: UUID, reason: str) -> None:
@@ -220,7 +231,7 @@ class TransactionVersion:
             self._require_owner(actor_id)
         self._require_editable()
         reason = self._required_reason(reason)
-        if len(reason) > 200:
+        if len(reason) > MAX_REASON_CHARS:
             raise ValueError("作废原因最多200字")
         self._voided_from_status = self._status
         self._transition(
@@ -232,7 +243,7 @@ class TransactionVersion:
         if self._status != TransactionStatus.APPROVED:
             raise ValueError("只有生效已审核版本可以通过作废申请")
         reason = self._required_reason(reason)
-        if len(reason) > 200:
+        if len(reason) > MAX_REASON_CHARS:
             raise ValueError("作废原因最多200字")
         self._voided_from_status = TransactionStatus.APPROVED
         self._transition(
@@ -252,9 +263,9 @@ class TransactionVersion:
             applicant_id,
             content,
             ledger_id=ledger_id,
-            status=TransactionStatus.APPROVED,
-            row_revision=1,
-            reviewed_by_membership_id=reviewer_id,
+            state=TransactionState(
+                TransactionStatus.APPROVED, 1, reviewed_by_membership_id=reviewer_id
+            ),
         )
 
     def _require_owner(self, actor_id: UUID) -> None:

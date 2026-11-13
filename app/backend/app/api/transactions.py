@@ -6,11 +6,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.session import auth_store, session_token, verify_csrf
+from app.api.session import ReadCall, WriteCall, auth_store, session_token, verify_csrf
 from app.application.auth import AuthenticationError, PasswordChangeRequired
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import RequestKeyConflict, RevisionConflict
-from app.storage.transactions import PostgresTransactions
+from app.storage.transactions import PostgresTransactions, TransactionDraft
 
 router = APIRouter(prefix="/api/ledgers/{ledger_id}", tags=["transactions"])
 
@@ -36,6 +36,18 @@ def store(request: Request):
 
 Store = Annotated[PostgresTransactions, Depends(store)]
 Key = Annotated[UUID, Header(alias="Idempotency-Key")]
+
+
+def read_call(request: Request, service: Store) -> ReadCall[PostgresTransactions]:
+    return ReadCall(request, service)
+
+
+def write_call(request: Request, service: Store, key: Key) -> WriteCall[PostgresTransactions]:
+    return WriteCall(request, service, key)
+
+
+Read = Annotated[ReadCall[PostgresTransactions], Depends(read_call)]
+Write = Annotated[WriteCall[PostgresTransactions], Depends(write_call)]
 
 
 class ShareInput(BaseModel):
@@ -69,27 +81,33 @@ class ReasonInput(RevisionInput):
     reason: str = Field(min_length=1, max_length=200)
 
 
-def write(request, service, ledger_id, key, action, **kwargs):
-    verify_csrf(request, auth_store(request))
-    return service.execute(session_token(request), ledger_id, key, action, **kwargs)
+class TransactionQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: Literal["approved", "mine", "pending", "all"] = "approved"
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
 
 
-@router.post("/transactions", status_code=201)
-def create(ledger_id: UUID, body: TransactionInput, request: Request, service: Store, key: Key):
-    return write(
-        request, service, ledger_id, key, "CREATE_DRAFT", data=body.model_dump(mode="json")
+def write(call: WriteCall[PostgresTransactions], ledger_id, action, **kwargs):
+    verify_csrf(call.request, auth_store(call.request))
+    return call.service.execute(
+        session_token(call.request),
+        ledger_id,
+        call.key,
+        TransactionDraft(action=action, **kwargs),
     )
 
 
+@router.post("/transactions", status_code=201)
+def create(ledger_id: UUID, body: TransactionInput, call: Write):
+    return write(call, ledger_id, "CREATE_DRAFT", data=body.model_dump(mode="json"))
+
+
 @router.patch("/transactions/{version_id}")
-def edit(
-    ledger_id: UUID, version_id: UUID, body: EditInput, request: Request, service: Store, key: Key
-):
+def edit(ledger_id: UUID, version_id: UUID, body: EditInput, call: Write):
     return write(
-        request,
-        service,
+        call,
         ledger_id,
-        key,
         "EDIT",
         version_id=version_id,
         data=body.model_dump(mode="json", exclude={"expected_revision"}),
@@ -102,15 +120,11 @@ def submit(
     ledger_id: UUID,
     version_id: UUID,
     body: RevisionInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
     return write(
-        request,
-        service,
+        call,
         ledger_id,
-        key,
         "SUBMIT",
         version_id=version_id,
         expected_revision=body.expected_revision,
@@ -118,12 +132,8 @@ def submit(
 
 
 @router.post("/transactions/{version_id}/withdraw")
-def withdraw(
-    ledger_id: UUID, version_id: UUID, body: ReasonInput, request: Request, service: Store, key: Key
-):
-    return write(
-        request, service, ledger_id, key, "WITHDRAW", version_id=version_id, **body.model_dump()
-    )
+def withdraw(ledger_id: UUID, version_id: UUID, body: ReasonInput, call: Write):
+    return write(call, ledger_id, "WITHDRAW", version_id=version_id, **body.model_dump())
 
 
 @router.post("/transactions/{version_id}/approve")
@@ -131,15 +141,11 @@ def approve(
     ledger_id: UUID,
     version_id: UUID,
     body: RevisionInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
     return write(
-        request,
-        service,
+        call,
         ledger_id,
-        key,
         "APPROVE",
         version_id=version_id,
         expected_revision=body.expected_revision,
@@ -147,45 +153,36 @@ def approve(
 
 
 @router.post("/transactions/{version_id}/reject")
-def reject(
-    ledger_id: UUID, version_id: UUID, body: ReasonInput, request: Request, service: Store, key: Key
-):
-    return write(
-        request, service, ledger_id, key, "REJECT", version_id=version_id, **body.model_dump()
-    )
+def reject(ledger_id: UUID, version_id: UUID, body: ReasonInput, call: Write):
+    return write(call, ledger_id, "REJECT", version_id=version_id, **body.model_dump())
 
 
 @router.get("/transactions")
 def listing(
     ledger_id: UUID,
-    request: Request,
-    service: Store,
-    view: Literal["approved", "mine", "pending", "all"] = "approved",
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    call: Read,
+    query: Annotated[TransactionQuery, Query()],
 ):
-    return service.list(session_token(request), ledger_id, view, offset, limit)
-
-
-@router.get("/transactions/{version_id}")
-def detail(ledger_id: UUID, version_id: UUID, request: Request, service: Store):
-    return service.get(session_token(request), ledger_id, version_id)
-
-
-@router.post("/transactions/{version_id}/void")
-def void(
-    ledger_id: UUID, version_id: UUID, body: ReasonInput, request: Request, service: Store, key: Key
-):
-    return write(
-        request, service, ledger_id, key, "VOID", version_id=version_id, **body.model_dump()
+    return call.service.list(
+        session_token(call.request), ledger_id, query.view, query.offset, query.limit
     )
 
 
+@router.get("/transactions/{version_id}")
+def detail(ledger_id: UUID, version_id: UUID, call: Read):
+    return call.service.get(session_token(call.request), ledger_id, version_id)
+
+
+@router.post("/transactions/{version_id}/void")
+def void(ledger_id: UUID, version_id: UUID, body: ReasonInput, call: Write):
+    return write(call, ledger_id, "VOID", version_id=version_id, **body.model_dump())
+
+
 @router.get("/figures")
-def figures(ledger_id: UUID, request: Request, service: Store):
-    return service.figures(session_token(request), ledger_id)
+def figures(ledger_id: UUID, call: Read):
+    return call.service.figures(session_token(call.request), ledger_id)
 
 
 @router.get("/transactions/{version_id}/versions")
-def history(ledger_id: UUID, version_id: UUID, request: Request, service: Store):
-    return service.history(session_token(request), ledger_id, version_id)
+def history(ledger_id: UUID, version_id: UUID, call: Read):
+    return call.service.history(session_token(call.request), ledger_id, version_id)

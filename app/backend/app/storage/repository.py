@@ -16,11 +16,14 @@ from app.domain.ledgers import (
     MembershipRole,
     MembershipStatus,
 )
+from app.domain.limits import MIN_CORRECTION_VERSION
 from app.domain.transactions import (
     TransactionContent,
+    TransactionState,
     TransactionStatus,
     TransactionType,
     TransactionVersion,
+    require_recordable_date,
 )
 
 
@@ -172,13 +175,13 @@ class VersionRepository:
             row["entered_by_membership_id"],
             content,
             ledger_id=ledger_id,
-            status=TransactionStatus(row["status"]),
-            row_revision=row["row_revision"],
-            reviewed_by_membership_id=row["reviewed_by_membership_id"],
-            reason=row["reason"],
-            voided_from_status=TransactionStatus(row["voided_from_status"])
-            if row["voided_from_status"]
-            else None,
+            state=TransactionState(
+                TransactionStatus(row["status"]),
+                row["row_revision"],
+                row["reviewed_by_membership_id"],
+                row["reason"],
+                TransactionStatus(row["voided_from_status"]) if row["voided_from_status"] else None,
+            ),
         )
 
     def insert(self, version: TransactionVersion) -> None:
@@ -192,7 +195,7 @@ class VersionRepository:
         self._insert_version(version, version.id, 1)
 
     def insert_correction(self, version, transaction_id, version_no):
-        if version.status != TransactionStatus.APPROVED or version_no < 2:
+        if version.status != TransactionStatus.APPROVED or version_no < MIN_CORRECTION_VERSION:
             raise ValueError("更正必须生成下一已审核版本")
         self._insert_version(version, transaction_id, version_no)
 
@@ -291,9 +294,11 @@ def transaction_content(ledger, data, base=None):
                 Allocation(mid, item["amount_cents"]) for mid, item in zip(ids, shares, strict=True)
             ),
         )
+    occurred_on = date.fromisoformat(data["occurred_on"])
+    require_recordable_date(occurred_on)
     return TransactionContent(
         TransactionType(data.get("type", "EXPENSE")),
-        date.fromisoformat(data["occurred_on"]),
+        occurred_on,
         UUID(data["category_id"]),
         UUID(data["cash_actor_membership_id"]),
         plan,

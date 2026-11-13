@@ -66,21 +66,21 @@ def create_app(
     app.include_router(change_router)
 
     @app.exception_handler(AuthenticationError)
-    async def authentication_error(request: Request, error: AuthenticationError) -> JSONResponse:
+    async def authentication_error(_request: Request, _error: AuthenticationError) -> JSONResponse:
         return JSONResponse(
             {"code": "UNAUTHENTICATED", "message": "账号、凭据或会话无效，请核对后重试或稍后再试"},
             status_code=401,
         )
 
     @app.exception_handler(PasswordChangeRequired)
-    async def password_required(request: Request, error: PasswordChangeRequired) -> JSONResponse:
+    async def password_required(_request: Request, _error: PasswordChangeRequired) -> JSONResponse:
         return JSONResponse(
             {"code": "PASSWORD_CHANGE_REQUIRED", "message": "请先修改临时密码"},
             status_code=403,
         )
 
     @app.exception_handler(HTTPException)
-    async def http_error(request: Request, error: HTTPException) -> JSONResponse:
+    async def http_error(_request: Request, error: HTTPException) -> JSONResponse:
         detail = (
             error.detail
             if isinstance(error.detail, dict)
@@ -89,7 +89,7 @@ def create_app(
         return JSONResponse(detail, status_code=error.status_code, headers=error.headers)
 
     @app.exception_handler(RequestValidationError)
-    async def invalid_input(request: Request, error: RequestValidationError) -> JSONResponse:
+    async def invalid_input(_request: Request, _error: RequestValidationError) -> JSONResponse:
         # Default validation responses can echo rejected passwords through their input field.
         return JSONResponse(
             {"code": "INVALID_INPUT", "message": "请求字段不符合要求"}, status_code=422

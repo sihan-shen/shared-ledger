@@ -6,11 +6,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.api.session import auth_store, session_token, verify_csrf
+from app.api.session import ReadCall, WriteCall, auth_store, session_token, verify_csrf
 from app.api.transactions import ReasonInput, RevisionInput, TransactionInput
 from app.application.auth import AuthenticationError, PasswordChangeRequired
 from app.domain.changes import ChangeConflict
-from app.storage.changes import PostgresChanges
+from app.storage.changes import ChangeDraft, ChangeListQuery, PostgresChanges
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import RequestKeyConflict, RevisionConflict
 
@@ -40,6 +40,18 @@ def store(request: Request):
 
 Store = Annotated[PostgresChanges, Depends(store)]
 Key = Annotated[UUID, Header(alias="Idempotency-Key")]
+
+
+def read_call(request: Request, service: Store) -> ReadCall[PostgresChanges]:
+    return ReadCall(request, service)
+
+
+def write_call(request: Request, service: Store, key: Key) -> WriteCall[PostgresChanges]:
+    return WriteCall(request, service, key)
+
+
+Read = Annotated[ReadCall[PostgresChanges], Depends(read_call)]
+Write = Annotated[WriteCall[PostgresChanges], Depends(write_call)]
 
 
 class RefundInput(BaseModel):
@@ -77,14 +89,28 @@ class CreateInput(PurposeInput):
         return self
 
 
-def write(request, service, ledger_id, key, action, body, **target):
+class ChangeQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: Literal["all", "mine", "pending"] = "all"
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+    transaction_id: UUID | None = None
+
+
+def write(call: WriteCall[PostgresChanges], ledger_id, action, body, **target):
+    request = call.request
     verify_csrf(request, auth_store(request))
     data = body.model_dump(mode="json")
     if "base_version_id" in data:
         data["base_version_id"] = body.base_version_id
     if "proposed" in data:
         data["data"] = data.pop("proposed")
-    return service.execute(session_token(request), ledger_id, key, action, **target, **data)
+    return call.service.execute(
+        session_token(request),
+        ledger_id,
+        call.key,
+        ChangeDraft(action=action, **target, **data),
+    )
 
 
 @router.post("/transactions/{transaction_id}/change-requests", status_code=201)
@@ -92,11 +118,9 @@ def create(
     ledger_id: UUID,
     transaction_id: UUID,
     body: CreateInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
-    return write(request, service, ledger_id, key, "CREATE", body, transaction_id=transaction_id)
+    return write(call, ledger_id, "CREATE", body, transaction_id=transaction_id)
 
 
 @router.patch("/change-requests/{request_id}")
@@ -104,11 +128,9 @@ def edit(
     ledger_id: UUID,
     request_id: UUID,
     body: ProposalInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
-    return write(request, service, ledger_id, key, "EDIT", body, request_id=request_id)
+    return write(call, ledger_id, "EDIT", body, request_id=request_id)
 
 
 @router.post("/change-requests/{request_id}/approve")
@@ -116,18 +138,14 @@ def approve(
     ledger_id: UUID,
     request_id: UUID,
     body: RevisionInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
-    return write(request, service, ledger_id, key, "APPROVE", body, request_id=request_id)
+    return write(call, ledger_id, "APPROVE", body, request_id=request_id)
 
 
 @router.post("/change-requests/{request_id}/reject")
-def reject(
-    ledger_id: UUID, request_id: UUID, body: ReasonInput, request: Request, service: Store, key: Key
-):
-    return write(request, service, ledger_id, key, "REJECT", body, request_id=request_id)
+def reject(ledger_id: UUID, request_id: UUID, body: ReasonInput, call: Write):
+    return write(call, ledger_id, "REJECT", body, request_id=request_id)
 
 
 @router.post("/change-requests/{request_id}/withdraw")
@@ -135,26 +153,24 @@ def withdraw(
     ledger_id: UUID,
     request_id: UUID,
     body: RevisionInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
-    return write(request, service, ledger_id, key, "WITHDRAW", body, request_id=request_id)
+    return write(call, ledger_id, "WITHDRAW", body, request_id=request_id)
 
 
 @router.get("/change-requests/{request_id}")
-def detail(ledger_id: UUID, request_id: UUID, request: Request, service: Store):
-    return service.get(session_token(request), ledger_id, request_id)
+def detail(ledger_id: UUID, request_id: UUID, call: Read):
+    return call.service.get(session_token(call.request), ledger_id, request_id)
 
 
 @router.get("/change-requests")
 def listing(
     ledger_id: UUID,
-    request: Request,
-    service: Store,
-    view: Literal["all", "mine", "pending"] = "all",
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    transaction_id: UUID | None = None,
+    call: Read,
+    query: Annotated[ChangeQuery, Query()],
 ):
-    return service.list(session_token(request), ledger_id, view, offset, limit, transaction_id)
+    return call.service.list(
+        session_token(call.request),
+        ledger_id,
+        ChangeListQuery(query.view, query.offset, query.limit, query.transaction_id),
+    )

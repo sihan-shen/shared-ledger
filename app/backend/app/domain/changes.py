@@ -6,6 +6,7 @@ from enum import StrEnum
 from uuid import UUID
 
 from app.domain.allocations import MAX_TRANSACTION_CENTS
+from app.domain.limits import MAX_REASON_CHARS
 from app.domain.transactions import TransactionContent, TransactionType
 
 
@@ -26,7 +27,7 @@ class ChangeConflict(ValueError):
 
 
 def required_reason(value):
-    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 200:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > MAX_REASON_CHARS:
         raise ValueError("原因须为1至200字")
     return value.strip()
 
@@ -95,17 +96,11 @@ class ChangeRequest:
     refund_metadata: RefundDetails | None = None
 
     def __post_init__(self):
-        if any(
-            not isinstance(v, UUID)
-            for v in (
-                self.id,
-                self.ledger_id,
-                self.transaction_id,
-                self.base_version_id,
-                self.applicant_id,
-            )
-        ):
-            raise ValueError("申请必须使用有效ID")
+        self._require_fields()
+        self._require_lifecycle()
+        object.__setattr__(self, "removed_left_relations", frozenset(self.removed_left_relations))
+
+    def _require_fields(self):
         if not isinstance(self.kind, ChangeKind):
             raise ValueError("申请类型无效")
         if self.kind == ChangeKind.CORRECTION:
@@ -125,6 +120,8 @@ class ChangeRequest:
             for mid, role in self.removed_left_relations
         ):
             raise ValueError("退出关系记录无效")
+
+    def _require_lifecycle(self):
         pending = self.status == ChangeStatus.PENDING
         if pending:
             if any(
@@ -145,10 +142,8 @@ class ChangeRequest:
         ):
             raise ValueError("申请处理信息无效")
         has_result = self.status == ChangeStatus.APPROVED and self.kind == ChangeKind.CORRECTION
-        if has_result != isinstance(self.result_version_id, UUID):
+        if has_result != (self.result_version_id is not None):
             raise ValueError("只有通过的更正申请必须关联新生效版本")
-        if not has_result and self.result_version_id is not None:
-            raise ValueError("此申请不能关联新版本")
         if self.status in (ChangeStatus.REJECTED, ChangeStatus.WITHDRAWN):
             required_reason(self.decision_reason)
         elif self.decision_reason is not None:
@@ -160,7 +155,6 @@ class ChangeRequest:
             and self.handled_by == self.applicant_id
         ):
             raise PermissionError("申请人不能处理自己的申请")
-        object.__setattr__(self, "removed_left_relations", frozenset(self.removed_left_relations))
 
     def require_pending(self):
         if self.status != ChangeStatus.PENDING:

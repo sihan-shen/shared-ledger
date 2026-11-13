@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from app.domain.invitations import Invitation
 from app.domain.ledgers import MembershipRole, MembershipStatus
+from app.domain.limits import TOKEN_CHARS
 from app.storage.auth import PostgresAuth
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import LedgerRepository, RevisionConflict
@@ -24,7 +25,9 @@ def invitation_info(invitation: Invitation) -> dict:
 
 
 def token_digest(token: str) -> bytes:
-    if len(token) != 43 or any(not (c.isascii() and (c.isalnum() or c in "-_")) for c in token):
+    if len(token) != TOKEN_CHARS or any(
+        not (c.isascii() and (c.isalnum() or c in "-_")) for c in token
+    ):
         raise LedgerUnavailable("邀请不存在或不可访问")
     return hashlib.sha256(token.encode("ascii")).digest()
 

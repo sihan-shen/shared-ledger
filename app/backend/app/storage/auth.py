@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 
 from app.application.auth import AuthenticationError, AuthService, PasswordChangeRequired
 from app.domain.accounts import User
+from app.domain.limits import TOKEN_CHARS
 
 SESSION_LIFETIME = timedelta(hours=8)
 
@@ -24,6 +25,16 @@ class SessionPrincipal:
     must_change_password: bool
     csrf_token: str
     expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class AccountOpening:
+    account: str
+    display_name: str
+    owner_label: str
+    delivery_channel: str
+    temporary_password: str
+    operator: str
 
 
 def _user(row: dict) -> User:
@@ -48,7 +59,7 @@ def _user(row: dict) -> User:
 def _token_digest(token: str) -> bytes:
     if (
         not isinstance(token, str)
-        or len(token) != 43
+        or len(token) != TOKEN_CHARS
         or any(
             not (character.isascii() and (character.isalnum() or character in "-_"))
             for character in token
@@ -65,18 +76,20 @@ class PostgresAuth:
 
     def provision_account(
         self,
-        account: str,
-        display_name: str,
-        owner_label: str,
-        delivery_channel: str,
-        temporary_password: str,
-        operator: str,
+        opening: AccountOpening,
     ) -> UUID:
         """Local maintenance only: the operator verifies the member list and delivers privately."""
-        if not owner_label.strip() or not delivery_channel.strip() or not operator.strip():
+        if (
+            not opening.owner_label.strip()
+            or not opening.delivery_channel.strip()
+            or not opening.operator.strip()
+        ):
             raise ValueError("须记录领用人、本人交付渠道及开通操作人")
         user = User(
-            uuid4(), account, display_name, self._rules.passwords.encode(temporary_password)
+            uuid4(),
+            opening.account,
+            opening.display_name,
+            self._rules.passwords.encode(opening.temporary_password),
         )
         with psycopg.connect(self._dsn) as connection:
             connection.execute(
@@ -86,12 +99,12 @@ class PostgresAuth:
                     user.id,
                     user.account,
                     user.display_name,
-                    owner_label,
-                    delivery_channel,
+                    opening.owner_label,
+                    opening.delivery_channel,
                     user.password_hash,
                 ),
             )
-            self._audit(connection, user.id, "OPEN", operator)
+            self._audit(connection, user.id, "OPEN", opening.operator)
         return user.id
 
     def login(self, account: str, password: str) -> tuple[str, SessionPrincipal]:

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/money";
+import { isValidReason } from "@/lib/validation";
 import { useChangeCommand } from "@/state/change-command";
 import { useSession } from "@/state/session";
 
@@ -67,16 +68,15 @@ function RefundEditor({data,initial,initialReason,initialRefund,fullInitially,ed
   onSave:(kind:"CORRECTION"|"VOID",proposed:TransactionInput|undefined,reason:string,refund:RefundDetails)=>void;
 }) {
   const [full,setFull]=useState(fullInitially);const [reason,setReason]=useState(initialReason);
-  const [receiver,setReceiver]=useState(initialRefund?.received_by_membership_id??data.base.cash_actor_membership_id);
   const [agreement,setAgreement]=useState(initialRefund?.agreement??"");const [error,setError]=useState("");
-  const base=data.base;const eligible=data.members.filter(m=>m.status==="ACTIVE"||m.id===base.cash_actor_membership_id||base.allocations.some(a=>a.membership_id===m.id));
+  const base=data.base;
   function save(proposed?: TransactionInput) {
     if(disabled)return;setError("");const amount=base.amount_cents-(proposed?.amount_cents??0);
-    if(amount<=0||receiver!==base.cash_actor_membership_id||!eligible.some(m=>m.id===receiver)||!reason.trim()||!agreement.trim()||Array.from(reason.trim()).length>200||Array.from(agreement.trim()).length>200){setError("请减少原支出，确认退款实际退回原付款人，并填写1～200字原因和已达成的协商结论。");return;}
-    onSave(full?"VOID":"CORRECTION",proposed,reason.trim(),{amount_cents:amount,received_by_membership_id:receiver,agreement:agreement.trim()});
+    if(amount<=0||!isValidReason(reason)||!isValidReason(agreement)){setError("请减少原支出，并填写1～200字原因和已达成的协商结论。");return;}
+    onSave(full?"VOID":"CORRECTION",proposed,reason.trim(),{amount_cents:amount,received_by_membership_id:base.cash_actor_membership_id,agreement:agreement.trim()});
   }
   const fields=<>
-    <div className="grid gap-2"><Label htmlFor="refund-receiver">商家退款实际收款人</Label><select id="refund-receiver" className="h-10 rounded-md border bg-background px-3" value={receiver} onChange={e=>setReceiver(e.target.value)} required>{eligible.map(m=><option key={m.id} value={m.id} disabled={m.id!==base.cash_actor_membership_id}>{m.display_name??"历史成员"}{m.id!==base.cash_actor_membership_id ? "（当前暂不支持异收款人）" : m.status==="LEFT"&&"（原账历史成员）"}</option>)}</select></div>
+    <p className="text-sm text-muted-foreground">退款收款人：{data.members.find(m=>m.id===base.cash_actor_membership_id)?.display_name??"原付款成员"}</p>
     <div className="grid gap-2"><Label htmlFor="refund-reason">退款原因</Label><Textarea id="refund-reason" required value={reason} onChange={e=>setReason(e.target.value)}/></div>
     <div className="grid gap-2"><Label htmlFor="refund-agreement">已达成的线下协商结论</Label><Textarea id="refund-agreement" required value={agreement} onChange={e=>setAgreement(e.target.value)}/></div>
   </>;
@@ -96,7 +96,7 @@ function VoidProposal({base,initialReason,disabled,onSave}: {
   const [reason,setReason]=useState(initialReason);const [error,setError]=useState("");
   return <form className="grid gap-4 rounded-md border bg-card p-5" onSubmit={event=>{
     event.preventDefault();if(disabled)return;setError("");
-    if(!reason.trim()||Array.from(reason.trim()).length>200){setError("作废原因须为1～200字。");return;}
+    if(!isValidReason(reason)){setError("作废原因须为1～200字。");return;}
     onSave(reason.trim());
   }}>
     <p>依据 V{base.version_no} · {base.type==="INCOME" ? "收入" : "支出"} {formatMoney(base.amount_cents)} · {base.occurred_on}</p>
@@ -117,7 +117,7 @@ function ProposalEditor({data,initial,initialReason,disabled,edit,resubmit,onSav
     <TransactionForm members={data.members} categories={data.categories} cashActorId={data.base.cash_actor_membership_id}
       type={data.base.type} initial={initial} disabled={disabled} historical={{base:asInput(data.base),removed:edit&&!resubmit ? data.change!.removed_left_relations : []}}
       submitLabel={edit ? "保存更正申请" : "提交更正申请"} helpText="提交或编辑申请不会改变原账金额，须由独立审核员处理。"
-      onSave={proposed => {setError("");if(!reason.trim()||Array.from(reason.trim()).length>200){setError("更正原因须为1～200字。");return;}onSave(proposed,reason.trim());}}>
+      onSave={proposed => {setError("");if(!isValidReason(reason)){setError("更正原因须为1～200字。");return;}onSave(proposed,reason.trim());}}>
       <div className="grid gap-2"><Label htmlFor="correction-reason">更正原因（必填）</Label><Textarea id="correction-reason" required value={reason} onChange={e=>setReason(e.target.value)}/></div>
     </TransactionForm>{error&&<p role="alert" className="text-destructive">{error}</p>}
   </section>;
@@ -131,7 +131,7 @@ export function ChangeDetailPage() {
   const change=data?.change;const label=change?.kind==="VOID" ? "作废" : "更正";const disabled=request.busy||!!request.pending;
   function act(action: ChangeCommand["action"]) {
     if(!change||disabled)return;setLocalError("");setNotice("");
-    if(action==="REJECT"&&(!reason.trim()||Array.from(reason.trim()).length>200)){setLocalError("驳回须填写1～200字原因。");return;}
+    if(action==="REJECT"&&!isValidReason(reason)){setLocalError("驳回须填写1～200字原因。");return;}
     request.run({action,request_id:requestId,expected_revision:change.row_revision,...(action==="REJECT"?{reason:reason.trim()}:{})});
   }
   const name=(id:string)=>data?.members.find(m=>m.id===id)?.display_name??"历史成员";

@@ -1,7 +1,8 @@
 """Authenticated offline settlement, serialized with every other ledger writer."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
@@ -12,6 +13,16 @@ from app.storage.accounting import AccountingRepository
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repayment_repository import RepaymentRepository, repayment_snapshot
 from app.storage.repository import LedgerRepository, RequestKeyConflict, RevisionConflict
+
+
+@dataclass(frozen=True, slots=True)
+class RepaymentDraft:
+    action: str
+    repayment_id: UUID | None = None
+    payee_id: UUID | None = None
+    amount_cents: int | None = None
+    expected_revision: int | None = None
+    reason: str | None = None
 
 
 class PostgresSettlement:
@@ -182,14 +193,14 @@ class PostgresSettlement:
         token,
         ledger_id,
         key,
-        action,
-        *,
-        repayment_id=None,
-        payee_id=None,
-        amount_cents=None,
-        expected_revision=None,
-        reason=None,
+        draft: RepaymentDraft,
     ):
+        action = draft.action
+        repayment_id = draft.repayment_id
+        payee_id = draft.payee_id
+        amount_cents = draft.amount_cents
+        expected_revision = draft.expected_revision
+        reason = draft.reason
         if action not in ("CREATE", "CONFIRM", "REJECT", "CANCEL"):
             raise ValueError("未知还款操作")
         reason = reason.strip() if reason is not None else None

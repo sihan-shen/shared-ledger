@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from uuid import UUID, uuid4
 
+from app.domain.limits import MAX_NAME_CHARS, MAX_PURPOSE_CHARS
 from app.domain.transactions import (
     TransactionContent,
     TransactionStatus,
@@ -76,7 +77,9 @@ class Category:
         if not isinstance(self.type, TransactionType) or type(self.enabled) is not bool:
             raise ValueError("分类类型或启用状态无效")
         if self.name is not None and (
-            not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 100
+            not isinstance(self.name, str)
+            or not self.name.strip()
+            or len(self.name) > MAX_NAME_CHARS
         ):
             raise ValueError("分类名称须为1至100字")
 
@@ -96,10 +99,12 @@ class Ledger:
         if not isinstance(self.id, UUID) or not isinstance(self.status, LedgerStatus):
             raise ValueError("账本ID或状态无效")
         if self.name is not None and (
-            not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 100
+            not isinstance(self.name, str)
+            or not self.name.strip()
+            or len(self.name) > MAX_NAME_CHARS
         ):
             raise ValueError("账本名称须为1至100字")
-        if not isinstance(self.purpose, str) or len(self.purpose) > 200:
+        if not isinstance(self.purpose, str) or len(self.purpose) > MAX_PURPOSE_CHARS:
             raise ValueError("账本用途最多200字，可留空")
         members, categories = tuple(self.memberships), tuple(self.categories)
         if any(

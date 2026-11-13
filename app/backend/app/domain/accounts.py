@@ -4,6 +4,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from app.domain.limits import MAX_ACCOUNT_CHARS, MAX_DISPLAY_NAME_CHARS, MAX_LOGIN_FAILURES
+
 
 @dataclass(frozen=True, slots=True)
 class User:
@@ -23,12 +25,15 @@ class User:
         if (
             not self.account.strip()
             or self.account != self.account.strip()
-            or len(self.account) > 64
+            or len(self.account) > MAX_ACCOUNT_CHARS
         ):
             raise ValueError("账号须为1至64字且首尾无空白")
-        if not self.display_name.strip() or len(self.display_name) > 80:
+        if not self.display_name.strip() or len(self.display_name) > MAX_DISPLAY_NAME_CHARS:
             raise ValueError("显示名称须为1至80字")
-        if type(self.failed_attempts) is not int or not 0 <= self.failed_attempts <= 5:
+        if (
+            type(self.failed_attempts) is not int
+            or not 0 <= self.failed_attempts <= MAX_LOGIN_FAILURES
+        ):
             raise ValueError("连续失败次数无效")
         if type(self.credential_revision) is not int or self.credential_revision < 1:
             raise ValueError("凭据修订号无效")
@@ -45,7 +50,7 @@ class User:
         return replace(
             current,
             failed_attempts=failures,
-            locked_until=now + timedelta(minutes=15) if failures == 5 else None,
+            locked_until=now + timedelta(minutes=15) if failures == MAX_LOGIN_FAILURES else None,
         ), False
 
     def change_password(self, password_hash: str) -> "User":

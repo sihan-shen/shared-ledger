@@ -1,12 +1,27 @@
-"""Cookie, origin and CSRF adapters shared by the two actual HTTP modules."""
+"""Cookie, origin and CSRF adapters shared by HTTP modules."""
 
 import hmac
+from dataclasses import dataclass
+from uuid import UUID
 
 from fastapi import HTTPException, Request
 
 from app.storage.auth import PostgresAuth
 
 COOKIE_NAME = "ledger_session"
+
+
+@dataclass(frozen=True, slots=True)
+class ReadCall[ServiceT]:
+    request: Request
+    service: ServiceT
+
+
+@dataclass(frozen=True, slots=True)
+class WriteCall[ServiceT]:
+    request: Request
+    service: ServiceT
+    key: UUID
 
 
 def auth_store(request: Request) -> PostgresAuth:

@@ -79,7 +79,7 @@ export interface TransactionInfo {
   cash_actor_membership_id: string;
   note: string;
   status: "DRAFT" | "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN" | "VOID" | "SUPERSEDED";
-  voided_from_status: "DRAFT" | "REJECTED" | "WITHDRAWN" | null;
+  voided_from_status: "DRAFT" | "REJECTED" | "WITHDRAWN" | "APPROVED" | null;
   voided_by_membership_id: string | null;
   voided_at: string | null;
   row_revision: number;

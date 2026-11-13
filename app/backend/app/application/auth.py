@@ -6,6 +6,12 @@ import secrets
 from datetime import datetime
 
 from app.domain.accounts import User
+from app.domain.limits import (
+    MAX_PASSWORD_CHARS,
+    MIN_PASSWORD_CHARS,
+    PASSWORD_HASH_HEX_CHARS,
+    PASSWORD_SALT_HEX_CHARS,
+)
 
 
 class AuthenticationError(PermissionError):
@@ -18,17 +24,24 @@ class PasswordChangeRequired(PermissionError):
 
 class PasswordHasher:
     def encode(self, password: str) -> str:
-        if not isinstance(password, str) or not 8 <= len(password) <= 128:
+        if (
+            not isinstance(password, str)
+            or not MIN_PASSWORD_CHARS <= len(password) <= MAX_PASSWORD_CHARS
+        ):
             raise ValueError("密码须为8至128字")
         salt = secrets.token_bytes(16)
         return f"scrypt-v1${salt.hex()}${self._derive(password, salt).hex()}"
 
     def verify(self, password: str, encoded: str) -> bool:
-        if not isinstance(password, str) or len(password) > 128:
+        if not isinstance(password, str) or len(password) > MAX_PASSWORD_CHARS:
             return False
         try:
             algorithm, salt_hex, derived_hex = encoded.split("$")
-            if algorithm != "scrypt-v1" or len(salt_hex) != 32 or len(derived_hex) != 64:
+            if (
+                algorithm != "scrypt-v1"
+                or len(salt_hex) != PASSWORD_SALT_HEX_CHARS
+                or len(derived_hex) != PASSWORD_HASH_HEX_CHARS
+            ):
                 return False
             salt, expected = bytes.fromhex(salt_hex), bytes.fromhex(derived_hex)
         except (ValueError, AttributeError):

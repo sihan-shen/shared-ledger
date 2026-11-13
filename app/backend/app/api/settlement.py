@@ -7,12 +7,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api.session import auth_store, session_token, verify_csrf
+from app.api.session import ReadCall, WriteCall, auth_store, session_token, verify_csrf
 from app.application.auth import AuthenticationError, PasswordChangeRequired
 from app.domain.repayments import SettlementConflict
 from app.storage.ledgers import LedgerUnavailable
 from app.storage.repository import RequestKeyConflict, RevisionConflict
-from app.storage.settlement import PostgresSettlement
+from app.storage.settlement import PostgresSettlement, RepaymentDraft
 
 router = APIRouter(prefix="/api/ledgers/{ledger_id}", tags=["settlement"])
 
@@ -42,6 +42,18 @@ Store = Annotated[PostgresSettlement, Depends(store)]
 Key = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 
+def read_call(request: Request, service: Store) -> ReadCall[PostgresSettlement]:
+    return ReadCall(request, service)
+
+
+def write_call(request: Request, service: Store, key: Key) -> WriteCall[PostgresSettlement]:
+    return WriteCall(request, service, key)
+
+
+Read = Annotated[ReadCall[PostgresSettlement], Depends(read_call)]
+Write = Annotated[WriteCall[PostgresSettlement], Depends(write_call)]
+
+
 class RepaymentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     payee_id: UUID
@@ -65,36 +77,50 @@ class RejectInput(RevisionInput):
     reason: str = Field(min_length=1, max_length=200)
 
 
-def write(request, service, ledger_id, key, action, **kwargs):
-    verify_csrf(request, auth_store(request))
-    return service.execute(session_token(request), ledger_id, key, action, **kwargs)
+class RepaymentQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: Literal["all", "incoming", "outgoing", "pending"] = "all"
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+def write(call: WriteCall[PostgresSettlement], ledger_id: UUID, draft: RepaymentDraft):
+    verify_csrf(call.request, auth_store(call.request))
+    return call.service.execute(session_token(call.request), ledger_id, call.key, draft)
 
 
 @router.get("/settlement")
-def summary(ledger_id: UUID, request: Request, service: Store):
-    return service.summary(session_token(request), ledger_id)
+def summary(ledger_id: UUID, call: Read):
+    return call.service.summary(session_token(call.request), ledger_id)
 
 
 @router.get("/repayments")
 def listing(
     ledger_id: UUID,
-    request: Request,
-    service: Store,
-    view: Literal["all", "incoming", "outgoing", "pending"] = "all",
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    call: Read,
+    query: Annotated[RepaymentQuery, Query()],
 ):
-    return service.list(session_token(request), ledger_id, view, offset, limit)
+    return call.service.list(
+        session_token(call.request), ledger_id, query.view, query.offset, query.limit
+    )
 
 
 @router.get("/repayments/{repayment_id}")
-def detail(ledger_id: UUID, repayment_id: UUID, request: Request, service: Store):
-    return service.get(session_token(request), ledger_id, repayment_id)
+def detail(ledger_id: UUID, repayment_id: UUID, call: Read):
+    return call.service.get(session_token(call.request), ledger_id, repayment_id)
 
 
 @router.post("/repayments", status_code=201)
-def create(ledger_id: UUID, body: RepaymentInput, request: Request, service: Store, key: Key):
-    return write(request, service, ledger_id, key, "CREATE", **body.model_dump())
+def create(ledger_id: UUID, body: RepaymentInput, call: Write):
+    return write(
+        call,
+        ledger_id,
+        RepaymentDraft(
+            action="CREATE",
+            payee_id=body.payee_id,
+            amount_cents=body.amount_cents,
+        ),
+    )
 
 
 @router.post("/repayments/{repayment_id}/confirm")
@@ -102,12 +128,16 @@ def confirm(
     ledger_id: UUID,
     repayment_id: UUID,
     body: RevisionInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
     return write(
-        request, service, ledger_id, key, "CONFIRM", repayment_id=repayment_id, **body.model_dump()
+        call,
+        ledger_id,
+        RepaymentDraft(
+            action="CONFIRM",
+            repayment_id=repayment_id,
+            expected_revision=body.expected_revision,
+        ),
     )
 
 
@@ -116,12 +146,17 @@ def reject(
     ledger_id: UUID,
     repayment_id: UUID,
     body: RejectInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
     return write(
-        request, service, ledger_id, key, "REJECT", repayment_id=repayment_id, **body.model_dump()
+        call,
+        ledger_id,
+        RepaymentDraft(
+            action="REJECT",
+            repayment_id=repayment_id,
+            expected_revision=body.expected_revision,
+            reason=body.reason,
+        ),
     )
 
 
@@ -130,10 +165,14 @@ def cancel(
     ledger_id: UUID,
     repayment_id: UUID,
     body: RevisionInput,
-    request: Request,
-    service: Store,
-    key: Key,
+    call: Write,
 ):
     return write(
-        request, service, ledger_id, key, "CANCEL", repayment_id=repayment_id, **body.model_dump()
+        call,
+        ledger_id,
+        RepaymentDraft(
+            action="CANCEL",
+            repayment_id=repayment_id,
+            expected_revision=body.expected_revision,
+        ),
     )

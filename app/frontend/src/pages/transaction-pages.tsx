@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/money";
+import { isValidReason } from "@/lib/validation";
 import { useSession } from "@/state/session";
 import { useTransactionCommand } from "@/state/transaction-command";
 
@@ -113,7 +114,7 @@ export function TransactionDetailPage() {
   function act(action: TransactionAction) {
     if (!version || request.busy || request.pending) return;
     setLocalError("");setNotice("");
-    if ((["REJECT", "WITHDRAW", "VOID"].includes(action)) && (!reason.trim() || Array.from(reason.trim()).length>200)) {
+    if ((["REJECT", "WITHDRAW", "VOID"].includes(action)) && !isValidReason(reason)) {
       setLocalError("撤回、驳回或作废须填写1～200字原因。");return;
     }
     request.run({action,version_id:versionId,expected_revision:version.row_revision,

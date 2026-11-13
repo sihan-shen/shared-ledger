@@ -3,7 +3,7 @@
 import getpass
 import os
 
-from app.storage.auth import PostgresAuth
+from app.storage.auth import AccountOpening, PostgresAuth
 
 
 def main() -> None:
@@ -18,12 +18,14 @@ def main() -> None:
     if password != getpass.getpass("再次输入临时密码："):
         raise SystemExit("两次密码不一致，未开通账号")
     user_id = PostgresAuth(dsn).provision_account(
-        account,
-        name,
-        owner,
-        channel,
-        password,
-        getpass.getuser(),
+        AccountOpening(
+            account=account,
+            display_name=name,
+            owner_label=owner,
+            delivery_channel=channel,
+            temporary_password=password,
+            operator=getpass.getuser(),
+        )
     )
     print(f"账号已开通：{user_id}。请由维护人员通过登记本人渠道单独交付临时凭据。")
 

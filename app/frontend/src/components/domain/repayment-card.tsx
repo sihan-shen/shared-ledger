@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { formatRepaymentMoney } from "@/lib/repayment-money";
+import { isValidReason } from "@/lib/validation";
 
 export const repaymentStatuses: Record<RepaymentInfo["status"], string> = {
   PENDING: "待收款人确认", CONFIRMED: "已确认到账", REJECTED: "已拒绝", CANCELLED: "已撤销",
@@ -20,7 +21,7 @@ export function RepaymentCard({ item, disabled, nameOf, onAction }: {
   const [error, setError] = useState("");
   function act(action: "CONFIRM" | "REJECT" | "CANCEL") {
     setError("");
-    if (action === "REJECT" && (!reason.trim() || Array.from(reason.trim()).length > 200)) {
+    if (action === "REJECT" && !isValidReason(reason)) {
       setError("请填写1～200字的拒绝原因。"); return;
     }
     onAction({ action, repayment_id: item.id, expected_revision: item.row_revision,

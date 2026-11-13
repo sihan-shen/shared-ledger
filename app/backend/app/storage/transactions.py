@@ -1,7 +1,7 @@
 """Persistent first-entry commands, composed with the existing application service."""
 
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -28,6 +28,25 @@ from app.storage.repository import (
     transaction_content,
     version_info,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionDraft:
+    action: str
+    version_id: UUID | None = None
+    data: dict | None = None
+    expected_revision: int | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _VersionCommand:
+    ledger_id: UUID
+    version_id: UUID
+    user_id: UUID
+    expected_revision: int
+    action: str
+    change: Callable[[TransactionService, TransactionVersion], None]
 
 
 class PostgresTransactions:
@@ -100,12 +119,14 @@ class PostgresTransactions:
         content: TransactionContent,
     ) -> TransactionVersion:
         return self._change(
-            ledger_id,
-            version_id,
-            user_id,
-            expected_revision,
-            "EDIT",
-            lambda service, version: service.edit(version, user_id, content),
+            _VersionCommand(
+                ledger_id,
+                version_id,
+                user_id,
+                expected_revision,
+                "EDIT",
+                lambda service, version: service.edit(version, user_id, content),
+            )
         )
 
     def submit(
@@ -116,12 +137,14 @@ class PostgresTransactions:
         expected_revision: int,
     ) -> TransactionVersion:
         return self._change(
-            ledger_id,
-            version_id,
-            user_id,
-            expected_revision,
-            "SUBMIT",
-            lambda service, version: service.submit(version, user_id),
+            _VersionCommand(
+                ledger_id,
+                version_id,
+                user_id,
+                expected_revision,
+                "SUBMIT",
+                lambda service, version: service.submit(version, user_id),
+            )
         )
 
     def withdraw(
@@ -133,12 +156,14 @@ class PostgresTransactions:
         reason: str,
     ) -> TransactionVersion:
         return self._change(
-            ledger_id,
-            version_id,
-            user_id,
-            expected_revision,
-            "WITHDRAW",
-            lambda service, version: service.withdraw(version, user_id, reason),
+            _VersionCommand(
+                ledger_id,
+                version_id,
+                user_id,
+                expected_revision,
+                "WITHDRAW",
+                lambda service, version: service.withdraw(version, user_id, reason),
+            )
         )
 
     def reject(
@@ -150,44 +175,36 @@ class PostgresTransactions:
         reason: str,
     ) -> TransactionVersion:
         return self._change(
-            ledger_id,
-            version_id,
-            user_id,
-            expected_revision,
-            "REJECT",
-            lambda service, version: service.reject(version, user_id, reason),
+            _VersionCommand(
+                ledger_id,
+                version_id,
+                user_id,
+                expected_revision,
+                "REJECT",
+                lambda service, version: service.reject(version, user_id, reason),
+            )
         )
 
-    def _change(
-        self,
-        ledger_id: UUID,
-        version_id: UUID,
-        user_id: UUID,
-        expected_revision: int,
-        action: str,
-        change: Callable[[TransactionService, TransactionVersion], None],
-    ) -> TransactionVersion:
-        if type(expected_revision) is not int or expected_revision < 1:
+    def _change(self, command: _VersionCommand) -> TransactionVersion:
+        if type(command.expected_revision) is not int or command.expected_revision < 1:
             raise ValueError("必须提供有效的原修订号")
         with psycopg.connect(self._dsn) as connection:
-            ledger = LedgerRepository(connection).load_locked(ledger_id)
-            version, _ = self._modify(
-                connection, ledger, version_id, user_id, expected_revision, action, change
-            )
+            ledger = LedgerRepository(connection).load_locked(command.ledger_id)
+            version, _ = self._modify(connection, ledger, command)
         return version
 
     @staticmethod
-    def _modify(connection, ledger, version_id, user_id, expected_revision, action, change):
+    def _modify(connection, ledger, command: _VersionCommand):
         ledger.require_open()
-        actor = ledger.member_for_user(user_id)
+        actor = ledger.member_for_user(command.user_id)
         repository = VersionRepository(connection)
-        version = repository.load_locked(ledger.id, version_id)
-        if version.row_revision != expected_revision:
+        version = repository.load_locked(ledger.id, command.version_id)
+        if version.row_revision != command.expected_revision:
             raise RevisionConflict("版本已变化，请刷新后重试")
         before = audit_snapshot(version)
-        change(TransactionService(lambda _: ledger), version)
-        repository.save(version, expected_revision)
-        if action == "APPROVE":
+        command.change(TransactionService(lambda _: ledger), version)
+        repository.save(version, command.expected_revision)
+        if command.action == "APPROVE":
             result = connection.execute(
                 "UPDATE transactions SET current_version_id=%s,first_approved_at=clock_timestamp() "
                 "WHERE id=(SELECT transaction_id FROM transaction_versions WHERE id=%s) "
@@ -196,8 +213,10 @@ class PostgresTransactions:
             )
             if result.rowcount != 1:
                 raise RevisionConflict("收支已有生效版本，请刷新后处理")
-        operation_id = repository.append_audit(version, user_id, actor.id, action, before)
-        if action == "APPROVE":
+        operation_id = repository.append_audit(
+            version, command.user_id, actor.id, command.action, before
+        )
+        if command.action == "APPROVE":
             AccountingRepository(connection).reconcile(ledger, actor, operation_id)
         return version, operation_id
 
@@ -230,13 +249,13 @@ class PostgresTransactions:
         token: str,
         ledger_id: UUID,
         key: UUID,
-        action: str,
-        *,
-        version_id: UUID | None = None,
-        data: dict | None = None,
-        expected_revision: int | None = None,
-        reason: str | None = None,
+        draft: TransactionDraft,
     ) -> dict:
+        action = draft.action
+        version_id = draft.version_id
+        data = draft.data
+        expected_revision = draft.expected_revision
+        reason = draft.reason
         if action not in (
             "CREATE_DRAFT",
             "EDIT",
@@ -307,7 +326,16 @@ class PostgresTransactions:
                         service.void(saved, actor.user_id, reason)
 
                 version, operation_id = self._modify(
-                    connection, ledger, version_id, actor.user_id, expected_revision, action, change
+                    connection,
+                    ledger,
+                    _VersionCommand(
+                        ledger.id,
+                        version_id,
+                        actor.user_id,
+                        expected_revision,
+                        action,
+                        change,
+                    ),
                 )
             connection.execute(
                 "INSERT INTO transaction_requests VALUES (%s,%s,%s,%s,%s,%s)",
