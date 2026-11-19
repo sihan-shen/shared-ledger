@@ -10,13 +10,15 @@ from psycopg.types.json import Jsonb
 
 from app.domain.ledgers import Ledger
 from app.storage.auth import PostgresAuth
+from app.storage.repository import (
+    LedgerUnavailable,
+    RequestKeyConflict,
+    SessionAuth,
+    read_connection,
+)
 
 
-class LedgerUnavailable(LookupError):
-    """Missing and inaccessible ledgers share the same public result."""
-
-
-class LedgerCreationConflict(ValueError):
+class LedgerCreationConflict(RequestKeyConflict):
     """A creation key was reused with different normalized input."""
 
 
@@ -45,15 +47,15 @@ class PostgresLedgers:
 
     def create(
         self,
-        token: str,
+        caller: SessionAuth,
         key: UUID,
         name: str,
         purpose: str = "",
     ) -> tuple[LedgerSummary, UUID]:
-        if not isinstance(key, UUID):
-            raise ValueError("创建请求须提供UUID幂等键")
         with psycopg.connect(self._dsn) as connection:
-            principal = self._auth.session_in(connection, token, lock_user=True)
+            principal = self._auth.session_in(
+                connection, caller.token, lock_user=True, csrf_token=caller.csrf_token
+            )
             ledger = Ledger.create(principal.user_id, name, purpose)
             command = {"name": ledger.name, "purpose": ledger.purpose}
             with connection.cursor(row_factory=dict_row) as cursor:
@@ -131,9 +133,9 @@ class PostgresLedgers:
             )
             return self._detail(connection, principal.user_id, ledger.id), operation_id
 
-    def list(self, token: str) -> list[LedgerSummary]:
-        with psycopg.connect(self._dsn) as connection:
-            principal = self._auth.session_in(connection, token)
+    def list(self, caller: SessionAuth) -> list[LedgerSummary]:
+        with read_connection(self._dsn) as connection:
+            principal = self._auth.session_in(connection, caller.token)
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     _SUMMARY_QUERY + " ORDER BY l.created_at DESC NULLS LAST,l.id",
@@ -141,9 +143,9 @@ class PostgresLedgers:
                 )
                 return [self._summary(row) for row in cursor]
 
-    def get(self, token: str, ledger_id: UUID) -> LedgerSummary:
-        with psycopg.connect(self._dsn) as connection:
-            principal = self._auth.session_in(connection, token)
+    def get(self, caller: SessionAuth, ledger_id: UUID) -> LedgerSummary:
+        with read_connection(self._dsn) as connection:
+            principal = self._auth.session_in(connection, caller.token)
             return self._detail(connection, principal.user_id, ledger_id)
 
     @classmethod

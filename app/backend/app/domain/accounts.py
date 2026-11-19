@@ -20,8 +20,6 @@ class User:
     credential_revision: int = 1
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, UUID):
-            raise ValueError("账号必须使用有效ID")
         if (
             not self.account.strip()
             or self.account != self.account.strip()
@@ -30,12 +28,9 @@ class User:
             raise ValueError("账号须为1至64字且首尾无空白")
         if not self.display_name.strip() or len(self.display_name) > MAX_DISPLAY_NAME_CHARS:
             raise ValueError("显示名称须为1至80字")
-        if (
-            type(self.failed_attempts) is not int
-            or not 0 <= self.failed_attempts <= MAX_LOGIN_FAILURES
-        ):
+        if not 0 <= self.failed_attempts <= MAX_LOGIN_FAILURES:
             raise ValueError("连续失败次数无效")
-        if type(self.credential_revision) is not int or self.credential_revision < 1:
+        if self.credential_revision < 1:
             raise ValueError("凭据修订号无效")
 
     def login_result(self, password_matches: bool, now: datetime) -> tuple["User", bool]:

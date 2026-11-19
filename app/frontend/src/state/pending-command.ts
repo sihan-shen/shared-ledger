@@ -1,19 +1,38 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, errorMessage } from "@/api/ledger-api";
 
-function restore<Command>(storageKey: string): Command | null {
+export function restorePendingCommand<Command extends { key: string; action: string }>(
+  raw: string | null,
+  parse?: (raw: string) => Command | null,
+): Command | null {
+  if (!raw) return null;
+  if (parse) return parse(raw);
   try {
-    const value = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
+    const value = JSON.parse(raw);
     return value && typeof value.key === "string" && typeof value.action === "string" ? value : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
+}
+
+function loadPending<Command extends { key: string; action: string }>(
+  storageKey: string,
+  parse?: (raw: string) => Command | null,
+): Command | null {
+  try {
+    return restorePendingCommand(sessionStorage.getItem(storageKey), parse);
+  } catch {
+    return null;
+  }
 }
 
 /** Entry, review and repayment writes retain the original command after an unknown result. */
 export function usePendingCommand<Command extends { key: string; action: string }, Result>(
   storageKey: string, execute: (command: Command) => Promise<Result>,
   onSuccess: (value: Result) => void, checkFailure: (failure: unknown) => void,
+  parse?: (raw: string) => Command | null,
 ) {
-  const [pending, setPending] = useState(() => restore<Command>(storageKey));
+  const [pending, setPending] = useState(() => loadPending(storageKey, parse));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(true);

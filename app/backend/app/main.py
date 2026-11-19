@@ -1,4 +1,4 @@
-"""Composition root: wire authentication without coupling domain objects to HTTP."""
+"""Composition root: wire FastAPI routes and exception handlers without coupling domain objects."""
 
 import os
 from urllib.parse import urlsplit
@@ -13,7 +13,7 @@ from app.api.ledgers import router as ledger_router
 from app.api.members import router as member_router
 from app.api.settlement import router as settlement_router
 from app.api.transactions import router as transaction_router
-from app.application.auth import AuthenticationError, PasswordChangeRequired
+from app.application.auth import AuthenticationError, CsrfError, PasswordChangeRequired
 from app.storage.auth import PostgresAuth
 from app.storage.changes import PostgresChanges
 from app.storage.ledgers import PostgresLedgers
@@ -22,12 +22,7 @@ from app.storage.settlement import PostgresSettlement
 from app.storage.transactions import PostgresTransactions
 
 
-def create_app(
-    auth: PostgresAuth | None = None,
-    *,
-    ledgers: PostgresLedgers | None = None,
-    origin: str | None = None,
-) -> FastAPI:
+def create_app(*, origin: str | None = None) -> FastAPI:
     app = FastAPI(
         title="多人共享记账系统 API",
         version="0.1.0",
@@ -49,15 +44,14 @@ def create_app(
     ):
         raise ValueError("APP_ORIGIN必须是完整的HTTP或HTTPS来源，不含路径或凭据")
     dsn = os.environ.get("DATABASE_URL")
-    app.state.auth = auth if auth is not None else PostgresAuth(dsn) if dsn else None
-    app.state.ledgers = (
-        ledgers if ledgers is not None else PostgresLedgers(dsn, app.state.auth) if dsn else None
-    )
+    auth = PostgresAuth(dsn) if dsn else None
     app.state.app_origin = configured_origin
-    app.state.members = PostgresMembers(dsn, app.state.auth) if dsn else None
-    app.state.transactions = PostgresTransactions(dsn, app.state.auth) if dsn else None
-    app.state.settlement = PostgresSettlement(dsn, app.state.auth) if dsn else None
-    app.state.changes = PostgresChanges(dsn, app.state.auth) if dsn else None
+    app.state.auth = auth
+    app.state.ledgers = PostgresLedgers(dsn, auth) if dsn and auth else None
+    app.state.members = PostgresMembers(dsn, auth) if dsn and auth else None
+    app.state.transactions = PostgresTransactions(dsn, auth) if dsn and auth else None
+    app.state.settlement = PostgresSettlement(dsn, auth) if dsn and auth else None
+    app.state.changes = PostgresChanges(dsn, auth) if dsn and auth else None
     app.include_router(auth_router)
     app.include_router(ledger_router)
     app.include_router(member_router)
@@ -71,6 +65,10 @@ def create_app(
             {"code": "UNAUTHENTICATED", "message": "账号、凭据或会话无效，请核对后重试或稍后再试"},
             status_code=401,
         )
+
+    @app.exception_handler(CsrfError)
+    async def csrf_error(_request: Request, error: CsrfError) -> JSONResponse:
+        return JSONResponse({"code": "INVALID_CSRF", "message": str(error)}, status_code=403)
 
     @app.exception_handler(PasswordChangeRequired)
     async def password_required(_request: Request, _error: PasswordChangeRequired) -> JSONResponse:

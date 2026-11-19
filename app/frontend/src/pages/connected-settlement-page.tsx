@@ -1,41 +1,70 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { errorMessage, type RepaymentCommand, type RepaymentInfo, type SettlementInfo } from "@/api/ledger-api";
+import type { RepaymentCommand, RepaymentInfo, SettlementInfo } from "@/api/ledger-api";
+import { Pagination } from "@/components/domain/pagination";
 import { PendingWriteStatus } from "@/components/domain/pending-write-status";
 import { RepaymentCard, repaymentStatuses } from "@/components/domain/repayment-card";
 import { RepaymentForm } from "@/components/domain/repayment-form";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { formatRepaymentMoney, repaymentInput } from "@/lib/repayment-money";
+import { memberName } from "@/lib/format";
+import { centsToInput, formatMoney } from "@/lib/money";
 import { usePendingCommand } from "@/state/pending-command";
 import { useSession } from "@/state/session";
+import { useAsyncData } from "@/state/use-async-data";
+
+export function restoreRepaymentCommand(raw: string): RepaymentCommand | null {
+  try {
+    const value = JSON.parse(raw);
+    if (!value || typeof value !== "object" || typeof value.key !== "string" || typeof value.action !== "string") {
+      return null;
+    }
+    if (typeof value.amount_cents === "string") {
+      if (!/^[1-9]\d*$/.test(value.amount_cents)) return null;
+      const cents = Number(value.amount_cents);
+      if (!Number.isSafeInteger(cents)) return null;
+      return { ...value, amount_cents: cents } as RepaymentCommand;
+    }
+    return value as RepaymentCommand;
+  } catch {
+    return null;
+  }
+}
 
 export function SettlementPage() {
   const { ledgerId = "" } = useParams();
   const { api, session, checkFailure } = useSession();
-  const [revision, setRevision] = useState(0);
   const [view, setView] = useState("all");
   const [offset, setOffset] = useState(0);
-  const [data, setData] = useState<{ summary: SettlementInfo; items: RepaymentInfo[]; next_offset: number | null }>();
-  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [prefill, setPrefill] = useState<{ payee: string; amount: string }>();
-  const request = usePendingCommand<RepaymentCommand, RepaymentInfo>(
-    `repayment:${session!.user_id}:${ledgerId}`, command => api.writeRepayment(ledgerId, command),
-    value => { setNotice(`操作已确认：${repaymentStatuses[value.status]}。`); setPrefill(undefined); setRevision(n => n + 1); }, checkFailure,
+
+  const { data, error, reload } = useAsyncData<{ summary: SettlementInfo; items: RepaymentInfo[]; next_offset: number | null }>(
+    async () => {
+      const [summary, list] = await Promise.all([api.settlement(ledgerId), api.repayments(ledgerId, view, offset)]);
+      return { summary, ...list };
+    },
+    [api, ledgerId, view, offset],
   );
-  useEffect(() => {
-    let active = true; setData(undefined); setError("");
-    Promise.all([api.settlement(ledgerId), api.repayments(ledgerId, view, offset)])
-      .then(([summary, list]) => { if (active) setData({ summary, ...list }); })
-      .catch(failure => { if (active) { setError(errorMessage(failure)); checkFailure(failure); } });
-    return () => { active = false; };
-  }, [api, checkFailure, ledgerId, view, offset, revision]);
+
+  const request = usePendingCommand<RepaymentCommand, RepaymentInfo>(
+    `repayment:${session!.user_id}:${ledgerId}`,
+    command => api.writeRepayment(ledgerId, command),
+    value => {
+      setNotice(`操作已确认：${repaymentStatuses[value.status]}。`);
+      setPrefill(undefined);
+      reload();
+    },
+    checkFailure,
+    restoreRepaymentCommand,
+  );
+
   const disabled = request.busy || !!request.pending;
-  const nameOf = (id: string) => data?.summary.members.find(m => m.id === id)?.display_name ?? "历史成员";
+  const nameOf = (id: string) => memberName(data?.summary.members ?? [], id);
   const initialPayee = request.pending?.action === "CREATE" ? request.pending.payee_id : prefill?.payee;
-  const initialAmount = request.pending?.action === "CREATE" && request.pending.amount_cents
-    ? repaymentInput(request.pending.amount_cents) : prefill?.amount;
+  const initialAmount = request.pending?.action === "CREATE" && request.pending.amount_cents !== undefined
+    ? centsToInput(request.pending.amount_cents) : prefill?.amount;
+
   return <div className="page-stack">
     <Link to="/ledgers" className="text-sm text-primary underline underline-offset-4">← 我的账本</Link>
     <h1 className="page-title">余额与还款</h1>
@@ -43,29 +72,29 @@ export function SettlementPage() {
     <PendingWriteStatus pending={!!request.pending} busy={request.busy} error={request.error} onRetry={request.retry} />
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
-    <Button variant="outline" className="self-start" disabled={request.busy} onClick={() => setRevision(n => n + 1)}>刷新余额与还款</Button>
+    <Button variant="outline" className="self-start" disabled={request.busy} onClick={reload}>刷新余额与还款</Button>
     {!data ? !error && <p role="status">正在读取余额与还款…</p> : <>
       <section className="grid gap-4 rounded-md border bg-card p-5">
         <h2 className="section-title">{data.summary.name} · {data.summary.scope === "OWN_HISTORY" ? "本人历史结算" : "全账本净余额"}</h2>
         {data.summary.scope === "LEDGER" && <Link to={`/ledgers/${ledgerId}/transactions`} className="text-sm text-primary underline">收支与审核 →</Link>}
         <p className="text-xs text-muted-foreground">正数应收，负数应付。可用额度已扣除所有待确认记录。</p>
         <ul className="grid gap-3">{data.summary.members.filter(m => m.balance_cents !== undefined).map(m => <li key={m.id} className="grid gap-2 border-t pt-3 text-sm">
-          <div className="flex flex-wrap justify-between gap-2"><span>{m.display_name}{m.id === data.summary.membership_id && "（我）"}{m.status === "LEFT" && " · 已退出"}</span><strong>净余额 {formatRepaymentMoney(m.balance_cents!)}</strong></div>
-          <p className="text-xs text-muted-foreground">待付 {formatRepaymentMoney(m.pending_outgoing_cents!)} · 待收 {formatRepaymentMoney(m.pending_incoming_cents!)}</p>
-          <p className="text-xs">可付 {formatRepaymentMoney(m.available_pay_cents!)} · 可收 {formatRepaymentMoney(m.available_receive_cents!)}</p>
+          <div className="flex flex-wrap justify-between gap-2"><span>{m.display_name}{m.id === data.summary.membership_id && "（我）"}{m.status === "LEFT" && " · 已退出"}</span><strong>净余额 {formatMoney(m.balance_cents!)}</strong></div>
+          <p className="text-xs text-muted-foreground">待付 {formatMoney(m.pending_outgoing_cents!)} · 待收 {formatMoney(m.pending_incoming_cents!)}</p>
+          <p className="text-xs">可付 {formatMoney(m.available_pay_cents!)} · 可收 {formatMoney(m.available_receive_cents!)}</p>
         </li>)}</ul>
       </section>
       {data.summary.suggestions.length > 0 && <section className="grid gap-3 rounded-md border p-5"><h2 className="section-title">剩余额度还款建议</h2>
         <p className="text-xs text-muted-foreground">可部分还款，也可选择其他当前应收方。</p>
         {data.summary.suggestions.map(s => <div key={`${s.payer_id}:${s.payee_id}`} className="flex flex-wrap items-center justify-between gap-3 text-sm">
-          <span>{nameOf(s.payer_id)} → {nameOf(s.payee_id)} · {formatRepaymentMoney(s.amount_cents)}</span>
-          {s.payer_id === data.summary.membership_id && data.summary.status === "ACTIVE" && <Button variant="outline" size="sm" disabled={disabled} onClick={() => setPrefill({ payee: s.payee_id, amount: repaymentInput(s.amount_cents) })}>填入本人登记</Button>}
+          <span>{nameOf(s.payer_id)} → {nameOf(s.payee_id)} · {formatMoney(s.amount_cents)}</span>
+          {s.payer_id === data.summary.membership_id && data.summary.status === "ACTIVE" && <Button variant="outline" size="sm" disabled={disabled} onClick={() => setPrefill({ payee: s.payee_id, amount: centsToInput(s.amount_cents) })}>填入本人登记</Button>}
         </div>)}
       </section>}
       <section className="grid gap-4 rounded-md border bg-card p-5"><h2 className="section-title">登记本人还款</h2>
         {data.summary.status !== "ACTIVE" ? <p className="text-sm">账本已归档，重开后可办理还款。</p>
           : !data.summary.can_register ? <p className="text-sm">当前没有可付额度；待确认记录处理后可刷新查看。</p>
-            : <RepaymentForm key={`${revision}:${initialPayee ?? ""}:${initialAmount ?? ""}`} payees={data.summary.payees} disabled={disabled}
+            : <RepaymentForm key={`${initialPayee ?? ""}:${initialAmount ?? ""}:${data.items.length}`} payees={data.summary.payees} disabled={disabled}
               initialPayee={initialPayee} initialAmount={initialAmount} onSave={(payee_id, amount_cents) => { setNotice(""); request.run({ action: "CREATE", payee_id, amount_cents }); }} />}
       </section>
       <section className="grid gap-4"><h2 className="section-title">还款记录{data.summary.scope === "OWN_HISTORY" && "（仅本人相关）"}</h2>
@@ -75,8 +104,7 @@ export function SettlementPage() {
           </select></div>
         {!data.items.length && <p className="text-sm text-muted-foreground">暂无此范围内的还款记录。</p>}
         {data.items.map(item => <RepaymentCard key={`${item.id}:${item.row_revision}`} item={item} disabled={disabled} nameOf={nameOf} onAction={command => { setNotice(""); request.run(command); }} />)}
-        <div className="flex gap-3"><Button variant="outline" disabled={offset === 0} onClick={() => setOffset(n => Math.max(0, n - 50))}>上一页</Button>
-          <Button variant="outline" disabled={data.next_offset === null} onClick={() => setOffset(data.next_offset!)}>下一页</Button></div>
+        <Pagination offset={offset} nextOffset={data.next_offset} onChange={setOffset} />
       </section>
     </>}
   </div>;

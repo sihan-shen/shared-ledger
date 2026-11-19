@@ -1,6 +1,5 @@
 """Correction proposal mapping and audits on the caller's transaction."""
 
-from dataclasses import dataclass
 from datetime import date
 from uuid import UUID, uuid4
 
@@ -10,15 +9,7 @@ from psycopg.types.json import Jsonb
 from app.domain.allocations import Allocation, AllocationPlan
 from app.domain.changes import ChangeKind, ChangeRequest, ChangeStatus, RefundDetails
 from app.domain.transactions import TransactionContent, TransactionType
-from app.storage.ledgers import LedgerUnavailable
-from app.storage.repository import RevisionConflict
-
-
-@dataclass(frozen=True, slots=True)
-class AuditSnapshots:
-    before: dict | None = None
-    base_after: dict | None = None
-    result: dict | None = None
+from app.storage.repository import LedgerUnavailable, RevisionConflict
 
 
 def content_data(content):
@@ -104,10 +95,11 @@ class ChangeRepository:
     def __init__(self, connection):
         self.connection = connection
 
-    def load_locked(self, ledger_id, request_id):
+    def load(self, ledger_id, request_id, *, for_update: bool = False):
+        lock = " FOR UPDATE" if for_update else ""
         with self.connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                "SELECT * FROM change_requests WHERE ledger_id=%s AND id=%s FOR UPDATE",
+                f"SELECT * FROM change_requests WHERE ledger_id=%s AND id=%s{lock}",
                 (ledger_id, request_id),
             )
             row = cursor.fetchone()
@@ -164,14 +156,9 @@ class ChangeRepository:
         if result.rowcount != 1:
             raise RevisionConflict("申请已变化，请刷新后重试")
 
-    def audit(self, change, actor, action, snapshots: AuditSnapshots):
-        before, base_after, result = snapshots.before, snapshots.base_after, snapshots.result
+    def audit(self, change, actor, action, before=None, *, after_extra=None):
         operation_id = uuid4()
-        after = {"request": change_snapshot(change)}
-        if base_after is not None:
-            after["base_version"] = base_after
-        if result is not None:
-            after["result_version"] = result
+        after = {"request": change_snapshot(change), **(after_extra or {})}
         self.connection.execute(
             "INSERT INTO audit_logs (id,ledger_id,actor_user_id,actor_membership_id,action,"
             "object_change_request_id,object_version_id,before_json,after_json,created_at) "

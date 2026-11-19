@@ -1,6 +1,5 @@
 """Member and invitation commands, serialized by account -> ledger -> invitation locks."""
 
-import hashlib
 import secrets
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -11,11 +10,18 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.domain.invitations import Invitation
-from app.domain.ledgers import MembershipRole, MembershipStatus
-from app.domain.limits import TOKEN_CHARS
+from app.domain.ledgers import LedgerStatus, MembershipRole, MembershipStatus
 from app.storage.auth import PostgresAuth
-from app.storage.ledgers import LedgerUnavailable
-from app.storage.repository import LedgerRepository, RevisionConflict
+from app.storage.repository import (
+    LedgerRepository,
+    LedgerUnavailable,
+    LedgerWrite,
+    RevisionConflict,
+    SessionAuth,
+    active_ledger_context,
+    read_connection,
+    token_digest,
+)
 
 
 def invitation_info(invitation: Invitation) -> dict:
@@ -24,40 +30,17 @@ def invitation_info(invitation: Invitation) -> dict:
     return result
 
 
-def token_digest(token: str) -> bytes:
-    if len(token) != TOKEN_CHARS or any(
-        not (c.isascii() and (c.isalnum() or c in "-_")) for c in token
-    ):
-        raise LedgerUnavailable("邀请不存在或不可访问")
-    return hashlib.sha256(token.encode("ascii")).digest()
-
-
 class PostgresMembers:
     def __init__(self, dsn: str, auth: PostgresAuth) -> None:
         self._dsn, self._auth = dsn, auth
 
-    def _ledger(self, connection, token, ledger_id, *, admin=False, writable=False):
-        principal = self._auth.session_in(connection, token, lock_user=True)
-        try:
-            ledger = LedgerRepository(connection).load_locked(ledger_id)
-            actor = ledger.member_for_user(principal.user_id)
-            if ledger.status.value == "DELETED":
-                raise PermissionError
-        except PermissionError:
-            raise LedgerUnavailable("账本不存在或不可访问") from None
-        if writable:
-            ledger.require_open()
-        if admin:
-            ledger.require_admin(principal.user_id)
-        return ledger, actor
-
-    def members(self, token: str, ledger_id: UUID) -> list[dict]:
-        with psycopg.connect(self._dsn) as connection:
-            ledger, _ = self._ledger(connection, token, ledger_id)
+    def members(self, caller: SessionAuth, ledger_id: UUID) -> list[dict]:
+        with read_connection(self._dsn) as connection:
+            ledger, _ = active_ledger_context(connection, self._auth, caller, ledger_id)
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     "SELECT m.id,u.display_name FROM memberships m "
-                    "LEFT JOIN users u ON u.id=m.user_id "
+                    "JOIN users u ON u.id=m.user_id "
                     "WHERE m.ledger_id=%s",
                     (ledger_id,),
                 )
@@ -74,9 +57,9 @@ class PostgresMembers:
                 for member in ledger.memberships
             ]
 
-    def categories(self, token: str, ledger_id: UUID) -> list[dict]:
-        with psycopg.connect(self._dsn) as connection:
-            ledger, _ = self._ledger(connection, token, ledger_id)
+    def categories(self, caller: SessionAuth, ledger_id: UUID) -> list[dict]:
+        with read_connection(self._dsn) as connection:
+            ledger, _ = active_ledger_context(connection, self._auth, caller, ledger_id)
             return [
                 asdict(item)
                 for item in sorted(ledger.categories, key=lambda x: (x.name or "", x.id))
@@ -84,14 +67,17 @@ class PostgresMembers:
 
     def change_roles(
         self,
-        token: str,
+        caller: SessionAuth,
         ledger_id: UUID,
         member_id: UUID,
         expected_revision: int,
         roles: frozenset[MembershipRole],
     ) -> None:
         with psycopg.connect(self._dsn) as connection:
-            ledger, actor = self._ledger(connection, token, ledger_id, admin=True, writable=True)
+            ledger, actor = active_ledger_context(
+                connection, self._auth, caller, ledger_id, writable=True
+            )
+            ledger.require_admin(actor.user_id)
             previous = ledger.require_member(member_id)
             if previous.row_revision != expected_revision:
                 raise RevisionConflict("成员权限已变化，请刷新后重试")
@@ -131,9 +117,10 @@ class PostgresMembers:
                 },
             )
 
-    def invitations(self, token: str, ledger_id: UUID) -> list[dict]:
-        with psycopg.connect(self._dsn) as connection:
-            self._ledger(connection, token, ledger_id, admin=True)
+    def invitations(self, caller: SessionAuth, ledger_id: UUID) -> list[dict]:
+        with read_connection(self._dsn) as connection:
+            ledger, actor = active_ledger_context(connection, self._auth, caller, ledger_id)
+            ledger.require_admin(actor.user_id)
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     "SELECT * FROM invitations WHERE ledger_id=%s ORDER BY created_at DESC,id",
@@ -141,20 +128,24 @@ class PostgresMembers:
                 )
                 return [invitation_info(self._restore(row)) for row in cursor]
 
-    def create_invitation(self, token: str, ledger_id: UUID, key: UUID) -> dict:
+    def create_invitation(self, req: LedgerWrite) -> dict:
         with psycopg.connect(self._dsn) as connection:
-            ledger, actor = self._ledger(connection, token, ledger_id, admin=True, writable=True)
+            ledger, actor = active_ledger_context(
+                connection, self._auth, req.session, req.ledger_id, writable=True
+            )
+            ledger.require_admin(actor.user_id)
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     "SELECT * FROM invitations WHERE ledger_id=%s "
                     "AND created_by=%s AND request_key=%s",
-                    (ledger_id, actor.id, key),
+                    (ledger.id, actor.id, req.key),
                 )
                 previous = cursor.fetchone()
             if previous is not None:
                 # Plaintext is never saved. A lost first response can be reconciled and revoked.
                 return {**invitation_info(self._restore(previous)), "token": None}
             raw = secrets.token_urlsafe(32)
+            digest = token_digest(raw, error=LedgerUnavailable, message="邀请不存在或不可访问")
             now = datetime.now(UTC)
             invitation = Invitation(uuid4(), ledger.id, actor.id, now, now + timedelta(days=7))
             connection.execute(
@@ -165,8 +156,8 @@ class PostgresMembers:
                     invitation.id,
                     ledger.id,
                     actor.id,
-                    key,
-                    token_digest(raw),
+                    req.key,
+                    digest,
                     now,
                     invitation.expires_at,
                 ),
@@ -176,9 +167,12 @@ class PostgresMembers:
             )
             return {**invitation_info(invitation), "token": raw}
 
-    def revoke(self, token: str, ledger_id: UUID, invitation_id: UUID) -> None:
+    def revoke(self, caller: SessionAuth, ledger_id: UUID, invitation_id: UUID) -> None:
         with psycopg.connect(self._dsn) as connection:
-            _, actor = self._ledger(connection, token, ledger_id, admin=True, writable=True)
+            ledger, actor = active_ledger_context(
+                connection, self._auth, caller, ledger_id, writable=True
+            )
+            ledger.require_admin(actor.user_id)
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     "SELECT * FROM invitations WHERE id=%s AND ledger_id=%s FOR UPDATE",
@@ -198,10 +192,14 @@ class PostgresMembers:
                     connection, actor, "REVOKE_INVITATION", {"invitation_id": str(invitation.id)}
                 )
 
-    def inspect(self, token: str, invitation_token: str) -> dict:
-        with psycopg.connect(self._dsn) as connection:
-            principal = self._auth.session_in(connection, token, lock_user=True)
-            ledger, invitation = self._by_token(connection, invitation_token)
+    def inspect(self, caller: SessionAuth, invitation_token: str) -> dict:
+        with read_connection(self._dsn) as connection:
+            principal = self._auth.session_in(
+                connection, caller.token, csrf_token=caller.csrf_token
+            )
+            ledger, invitation = self._by_token(connection, invitation_token, for_update=False)
+            if ledger.status == LedgerStatus.DELETED:
+                raise LedgerUnavailable("邀请不存在或不可访问")
             member = next((m for m in ledger.memberships if m.user_id == principal.user_id), None)
             already = member is not None and member.status == MembershipStatus.ACTIVE
             if not (already and invitation.used_by == principal.user_id):
@@ -221,10 +219,14 @@ class PostgresMembers:
                 "already_member": already,
             }
 
-    def accept(self, token: str, invitation_token: str) -> dict:
+    def accept(self, caller: SessionAuth, invitation_token: str) -> dict:
         with psycopg.connect(self._dsn) as connection:
-            principal = self._auth.session_in(connection, token, lock_user=True)
-            ledger, invitation = self._by_token(connection, invitation_token)
+            principal = self._auth.session_in(
+                connection, caller.token, lock_user=True, csrf_token=caller.csrf_token
+            )
+            ledger, invitation = self._by_token(connection, invitation_token, for_update=True)
+            if ledger.status == LedgerStatus.DELETED:
+                raise LedgerUnavailable("邀请不存在或不可访问")
             existing = next((m for m in ledger.memberships if m.user_id == principal.user_id), None)
             if existing is not None and existing.status == MembershipStatus.ACTIVE:
                 if invitation.used_by != principal.user_id:
@@ -250,9 +252,6 @@ class PostgresMembers:
                     "UPDATE memberships SET status='ACTIVE',row_revision=%s WHERE id=%s",
                     (member.row_revision, member.id),
                 )
-                connection.execute(
-                    "DELETE FROM membership_roles WHERE membership_id=%s", (member.id,)
-                )
             connection.execute("INSERT INTO membership_roles VALUES (%s,'MEMBER')", (member.id,))
             connection.execute(
                 "INSERT INTO membership_periods (id,membership_id,joined_at) VALUES (%s,%s,%s)",
@@ -275,18 +274,16 @@ class PostgresMembers:
             )
             return {"ledger_id": ledger.id, "membership_id": member.id, "already_member": False}
 
-    def _by_token(self, connection, raw):
+    def _by_token(self, connection, raw: str, *, for_update: bool) -> tuple[object, Invitation]:
+        digest = token_digest(raw, error=LedgerUnavailable, message="邀请不存在或不可访问")
+        lock = " FOR UPDATE" if for_update else ""
         with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute(
-                "SELECT ledger_id FROM invitations WHERE token_digest=%s", (token_digest(raw),)
-            )
+            cursor.execute("SELECT ledger_id FROM invitations WHERE token_digest=%s", (digest,))
             row = cursor.fetchone()
             if row is None:
                 raise LedgerUnavailable("邀请不存在或不可访问")
-            ledger = LedgerRepository(connection).load_locked(row["ledger_id"])
-            cursor.execute(
-                "SELECT * FROM invitations WHERE token_digest=%s FOR UPDATE", (token_digest(raw),)
-            )
+            ledger = LedgerRepository(connection).load(row["ledger_id"], for_update=for_update)
+            cursor.execute(f"SELECT * FROM invitations WHERE token_digest=%s{lock}", (digest,))
             return ledger, self._restore(cursor.fetchone())
 
     @staticmethod

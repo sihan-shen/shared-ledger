@@ -3,66 +3,40 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field, model_validator
 
-from app.api.session import ReadCall, WriteCall, auth_store, session_token, verify_csrf
-from app.api.transactions import ReasonInput, RevisionInput, TransactionInput
-from app.application.auth import AuthenticationError, PasswordChangeRequired
+from app.api.session import (
+    PaginationQuery,
+    ReadCaller,
+    ReasonInput,
+    RevisionInput,
+    WriteCall,
+    service_dep,
+)
+from app.api.transactions import TransactionInput
 from app.domain.changes import ChangeConflict
-from app.storage.changes import ChangeDraft, ChangeListQuery, PostgresChanges
-from app.storage.ledgers import LedgerUnavailable
-from app.storage.repository import RequestKeyConflict, RevisionConflict
+from app.domain.limits import MAX_REASON_CHARS, MAX_TRANSACTION_CENTS
+from app.storage.changes import PostgresChanges
+from app.storage.repository import Page
 
 router = APIRouter(prefix="/api/ledgers/{ledger_id}", tags=["corrections"])
 
-
-def store(request: Request):
-    if request.app.state.changes is None:
-        raise HTTPException(503, {"code": "DATABASE_NOT_CONFIGURED", "message": "数据库尚未配置"})
-    try:
-        yield request.app.state.changes
-    except (AuthenticationError, PasswordChangeRequired):
-        raise
-    except LedgerUnavailable as error:
-        raise HTTPException(404, {"code": "NOT_FOUND", "message": str(error)}) from None
-    except RequestKeyConflict as error:
-        raise HTTPException(409, {"code": "IDEMPOTENCY_CONFLICT", "message": str(error)}) from None
-    except RevisionConflict as error:
-        raise HTTPException(409, {"code": "REVISION_CONFLICT", "message": str(error)}) from None
-    except ChangeConflict as error:
-        raise HTTPException(409, {"code": "STATE_CONFLICT", "message": str(error)}) from None
-    except PermissionError as error:
-        raise HTTPException(403, {"code": "FORBIDDEN", "message": str(error)}) from None
-    except ValueError as error:
-        raise HTTPException(422, {"code": "INVALID_CORRECTION", "message": str(error)}) from None
-
-
-Store = Annotated[PostgresChanges, Depends(store)]
-Key = Annotated[UUID, Header(alias="Idempotency-Key")]
-
-
-def read_call(request: Request, service: Store) -> ReadCall[PostgresChanges]:
-    return ReadCall(request, service)
-
-
-def write_call(request: Request, service: Store, key: Key) -> WriteCall[PostgresChanges]:
-    return WriteCall(request, service, key)
-
-
-Read = Annotated[ReadCall[PostgresChanges], Depends(read_call)]
-Write = Annotated[WriteCall[PostgresChanges], Depends(write_call)]
+Store = Annotated[
+    PostgresChanges,
+    Depends(service_dep("changes", "INVALID_CORRECTION", conflict_types=(ChangeConflict,))),
+]
 
 
 class RefundInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    amount_cents: int = Field(strict=True, ge=1, le=9_999_999)
+    model_config = RevisionInput.model_config
+    amount_cents: int = Field(strict=True, ge=1, le=MAX_TRANSACTION_CENTS)
     received_by_membership_id: UUID
-    agreement: str = Field(min_length=1, max_length=200)
+    agreement: str = Field(min_length=1, max_length=MAX_REASON_CHARS)
 
 
 class PurposeInput(RevisionInput):
-    reason: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=MAX_REASON_CHARS)
     purpose: Literal["GENERAL", "REFUND"] = "GENERAL"
     refund_metadata: RefundInput | None = None
 
@@ -89,88 +63,52 @@ class CreateInput(PurposeInput):
         return self
 
 
-class ChangeQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class ChangeQuery(PaginationQuery):
     view: Literal["all", "mine", "pending"] = "all"
-    offset: int = Field(default=0, ge=0)
-    limit: int = Field(default=50, ge=1, le=100)
     transaction_id: UUID | None = None
 
 
-def write(call: WriteCall[PostgresChanges], ledger_id, action, body, **target):
-    request = call.request
-    verify_csrf(request, auth_store(request))
-    data = body.model_dump(mode="json")
-    if "base_version_id" in data:
-        data["base_version_id"] = body.base_version_id
-    if "proposed" in data:
-        data["data"] = data.pop("proposed")
-    return call.service.execute(
-        session_token(request),
-        ledger_id,
-        call.key,
-        ChangeDraft(action=action, **target, **data),
-    )
-
-
 @router.post("/transactions/{transaction_id}/change-requests", status_code=201)
-def create(
-    ledger_id: UUID,
-    transaction_id: UUID,
-    body: CreateInput,
-    call: Write,
-):
-    return write(call, ledger_id, "CREATE", body, transaction_id=transaction_id)
+def create(transaction_id: UUID, body: CreateInput, req: WriteCall, service: Store):
+    return service.create(req, transaction_id, body.model_dump(mode="json"))
 
 
 @router.patch("/change-requests/{request_id}")
-def edit(
-    ledger_id: UUID,
-    request_id: UUID,
-    body: ProposalInput,
-    call: Write,
-):
-    return write(call, ledger_id, "EDIT", body, request_id=request_id)
+def edit(request_id: UUID, body: ProposalInput, req: WriteCall, service: Store):
+    return service.edit(req, request_id, body.model_dump(mode="json"))
 
 
 @router.post("/change-requests/{request_id}/approve")
-def approve(
-    ledger_id: UUID,
-    request_id: UUID,
-    body: RevisionInput,
-    call: Write,
-):
-    return write(call, ledger_id, "APPROVE", body, request_id=request_id)
+def approve(request_id: UUID, body: RevisionInput, req: WriteCall, service: Store):
+    return service.approve(req, request_id, body.expected_revision)
 
 
 @router.post("/change-requests/{request_id}/reject")
-def reject(ledger_id: UUID, request_id: UUID, body: ReasonInput, call: Write):
-    return write(call, ledger_id, "REJECT", body, request_id=request_id)
+def reject(request_id: UUID, body: ReasonInput, req: WriteCall, service: Store):
+    return service.reject(req, request_id, body.expected_revision, body.reason)
 
 
 @router.post("/change-requests/{request_id}/withdraw")
-def withdraw(
-    ledger_id: UUID,
-    request_id: UUID,
-    body: RevisionInput,
-    call: Write,
-):
-    return write(call, ledger_id, "WITHDRAW", body, request_id=request_id)
+def withdraw(request_id: UUID, body: RevisionInput, req: WriteCall, service: Store):
+    return service.withdraw(req, request_id, body.expected_revision)
 
 
 @router.get("/change-requests/{request_id}")
-def detail(ledger_id: UUID, request_id: UUID, call: Read):
-    return call.service.get(session_token(call.request), ledger_id, request_id)
+def detail(ledger_id: UUID, request_id: UUID, caller: ReadCaller, service: Store):
+    return service.get(caller, ledger_id, request_id)
 
 
 @router.get("/change-requests")
 def listing(
     ledger_id: UUID,
-    call: Read,
+    caller: ReadCaller,
+    service: Store,
     query: Annotated[ChangeQuery, Query()],
 ):
-    return call.service.list(
-        session_token(call.request),
+    return service.list(
+        caller,
         ledger_id,
-        ChangeListQuery(query.view, query.offset, query.limit, query.transaction_id),
+        view=query.view,
+        transaction_id=query.transaction_id,
+        page=Page(query.offset, query.limit),
     )

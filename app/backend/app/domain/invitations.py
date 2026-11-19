@@ -23,8 +23,6 @@ class Invitation:
     revoked_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        if any(not isinstance(value, UUID) for value in (self.id, self.ledger_id, self.created_by)):
-            raise ValueError("邀请及其归属必须使用有效ID")
         if any(
             value.tzinfo is None or value.utcoffset() is None
             for value in (self.created_at, self.expires_at)

@@ -1,4 +1,4 @@
-"""Current ledger facts and the rules needed by first-entry commands."""
+"""Current ledger facts and the rules needed by ledger commands."""
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -10,6 +10,7 @@ from app.domain.transactions import (
     TransactionStatus,
     TransactionType,
     TransactionVersion,
+    content_relations,
 )
 
 
@@ -41,16 +42,12 @@ class Membership:
     row_revision: int = 1
 
     def __post_init__(self) -> None:
-        if any(not isinstance(value, UUID) for value in (self.id, self.ledger_id, self.user_id)):
-            raise ValueError("成员、账本和账号必须使用有效ID")
-        if type(self.join_seq) is not int or self.join_seq < 1:
+        if self.join_seq < 1:
             raise ValueError("首次加入序号必须是正整数")
-        if type(self.row_revision) is not int or self.row_revision < 1:
+        if self.row_revision < 1:
             raise ValueError("成员修订号必须是正整数")
         roles = frozenset(self.roles)
-        if not isinstance(self.status, MembershipStatus) or any(
-            not isinstance(role, MembershipRole) for role in roles
-        ):
+        if self.status not in MembershipStatus or any(role not in MembershipRole for role in roles):
             raise ValueError("成员状态或角色无效")
         if self.status == MembershipStatus.ACTIVE and not roles:
             raise ValueError("在册成员必须有角色")
@@ -72,21 +69,15 @@ class Category:
     name: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, UUID) or not isinstance(self.ledger_id, UUID):
-            raise ValueError("分类和账本必须使用有效ID")
-        if not isinstance(self.type, TransactionType) or type(self.enabled) is not bool:
-            raise ValueError("分类类型或启用状态无效")
-        if self.name is not None and (
-            not isinstance(self.name, str)
-            or not self.name.strip()
-            or len(self.name) > MAX_NAME_CHARS
-        ):
+        if self.type not in TransactionType:
+            raise ValueError("分类类型无效")
+        if self.name is not None and (not self.name.strip() or len(self.name) > MAX_NAME_CHARS):
             raise ValueError("分类名称须为1至100字")
 
 
 @dataclass(frozen=True, slots=True)
 class Ledger:
-    """An immutable snapshot loaded by trusted application code for each command."""
+    """An immutable snapshot loaded by trusted storage code for each command."""
 
     id: UUID
     status: LedgerStatus
@@ -96,25 +87,16 @@ class Ledger:
     purpose: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, UUID) or not isinstance(self.status, LedgerStatus):
-            raise ValueError("账本ID或状态无效")
-        if self.name is not None and (
-            not isinstance(self.name, str)
-            or not self.name.strip()
-            or len(self.name) > MAX_NAME_CHARS
-        ):
+        if self.status not in LedgerStatus:
+            raise ValueError("账本状态无效")
+        if self.name is not None and (not self.name.strip() or len(self.name) > MAX_NAME_CHARS):
             raise ValueError("账本名称须为1至100字")
-        if not isinstance(self.purpose, str) or len(self.purpose) > MAX_PURPOSE_CHARS:
+        if len(self.purpose) > MAX_PURPOSE_CHARS:
             raise ValueError("账本用途最多200字，可留空")
         members, categories = tuple(self.memberships), tuple(self.categories)
-        if any(
-            not isinstance(member, Membership) or member.ledger_id != self.id for member in members
-        ):
+        if any(member.ledger_id != self.id for member in members):
             raise ValueError("成员必须属于此账本")
-        if any(
-            not isinstance(category, Category) or category.ledger_id != self.id
-            for category in categories
-        ):
+        if any(category.ledger_id != self.id for category in categories):
             raise ValueError("分类必须属于此账本")
         for values in (
             [member.id for member in members],
@@ -130,8 +112,6 @@ class Ledger:
 
     @classmethod
     def create(cls, creator_user_id: UUID, name: str, purpose: str = "") -> "Ledger":
-        if not isinstance(name, str) or not isinstance(purpose, str):
-            raise ValueError("名称和用途必须是文本")
         ledger_id = uuid4()
         creator = Membership(
             uuid4(),
@@ -141,10 +121,13 @@ class Ledger:
             MembershipStatus.ACTIVE,
             frozenset({MembershipRole.ADMIN}),
         )
-        categories = tuple(
-            Category(uuid4(), ledger_id, TransactionType.EXPENSE, name=label)
-            for label in ("水电", "日用品", "餐饮", "其他")
-        ) + (Category(uuid4(), ledger_id, TransactionType.INCOME, name="共同收入"),)
+        categories = (
+            *(
+                Category(uuid4(), ledger_id, TransactionType.EXPENSE, name=label)
+                for label in ("水电", "日用品", "餐饮", "其他")
+            ),
+            Category(uuid4(), ledger_id, TransactionType.INCOME, name="共同收入"),
+        )
         return cls(
             ledger_id, LedgerStatus.ACTIVE, (creator,), categories, name.strip(), purpose.strip()
         )
@@ -182,14 +165,14 @@ class Ledger:
             or version.ledger_id != self.id
         ):
             return False
+        effective_status = version.voided_from_status or version.status
         return (
-            (version.voided_from_status or version.status)
-            in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
+            effective_status in (TransactionStatus.APPROVED, TransactionStatus.SUPERSEDED)
             or actor.id == version.entered_by_membership_id
             or MembershipRole.ADMIN in actor.roles
             or (
                 MembershipRole.REVIEWER in actor.roles
-                and (version.voided_from_status or version.status) != TransactionStatus.DRAFT
+                and effective_status != TransactionStatus.DRAFT
             )
         )
 
@@ -236,9 +219,6 @@ class Ledger:
         return replace(updated, row_revision=member.row_revision + (updated.roles != member.roles))
 
     def validate_content(self, content: TransactionContent) -> None:
-        if not isinstance(content, TransactionContent):
-            raise ValueError("必须提供有效收支内容")
-        content.validate()
         self.require_member(content.cash_actor_membership_id)
         for share in content.allocation_plan.shares:
             self.require_member(share.member_id)
@@ -247,17 +227,11 @@ class Ledger:
             raise ValueError("分类必须属于本账本、已启用且与收支类型一致")
 
     def validate_correction(self, content, base, removed_relations):
-        content.validate()
         if content.type != base.type:
             raise ValueError("更正不能改变收入／支出类型")
-        base_relations = {(base.cash_actor_membership_id, "CASH")} | {
-            (s.member_id, "SHARE") for s in base.allocation_plan.shares
-        }
-        relations = {(content.cash_actor_membership_id, "CASH")} | {
-            (s.member_id, "SHARE") for s in content.allocation_plan.shares
-        }
+        base_relations = content_relations(base)
         members = {m.id: m for m in self.memberships}
-        for relation in relations:
+        for relation in content_relations(content):
             member = members.get(relation[0])
             if member is None:
                 raise PermissionError("更正成员必须属于本账本")
@@ -287,14 +261,16 @@ class Ledger:
         return actor
 
     def correction_removals(self, base, previous, proposed, stored):
-        from app.domain.changes import relations
-
         active = {m.id for m in self.memberships if m.status == MembershipStatus.ACTIVE}
         left = {m.id for m in self.memberships if m.status == MembershipStatus.LEFT}
         # Rejoining permits selection again. Removal while active becomes binding if
         # that member has since left; permissions are always based on current facts.
         removed = {r for r in stored if r[0] not in active}
-        removed |= {r for r in relations(base) - relations(previous) if r[0] in left}
+        removed |= {
+            r for r in content_relations(base) - content_relations(previous) if r[0] in left
+        }
         self.validate_correction(proposed, base, removed)
-        removed |= {r for r in relations(base) - relations(proposed) if r[0] in left}
+        removed |= {
+            r for r in content_relations(base) - content_relations(proposed) if r[0] in left
+        }
         return frozenset(removed)

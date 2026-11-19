@@ -22,18 +22,19 @@ class PasswordChangeRequired(PermissionError):
     """A temporary credential has not yet been replaced."""
 
 
+class CsrfError(PermissionError):
+    """The supplied CSRF token does not match the session."""
+
+
 class PasswordHasher:
     def encode(self, password: str) -> str:
-        if (
-            not isinstance(password, str)
-            or not MIN_PASSWORD_CHARS <= len(password) <= MAX_PASSWORD_CHARS
-        ):
+        if not MIN_PASSWORD_CHARS <= len(password) <= MAX_PASSWORD_CHARS:
             raise ValueError("密码须为8至128字")
         salt = secrets.token_bytes(16)
         return f"scrypt-v1${salt.hex()}${self._derive(password, salt).hex()}"
 
     def verify(self, password: str, encoded: str) -> bool:
-        if not isinstance(password, str) or len(password) > MAX_PASSWORD_CHARS:
+        if len(password) > MAX_PASSWORD_CHARS:
             return False
         try:
             algorithm, salt_hex, derived_hex = encoded.split("$")

@@ -1,9 +1,15 @@
-"""SQL mapping for current ledger facts, saved versions and their audit records."""
+"""SQL mapping, shared read/write context, receipts, and audit helpers."""
 
+import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from psycopg import Connection
+import psycopg
+from psycopg import Connection, sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -16,15 +22,21 @@ from app.domain.ledgers import (
     MembershipRole,
     MembershipStatus,
 )
-from app.domain.limits import MIN_CORRECTION_VERSION
+from app.domain.limits import MIN_CORRECTION_VERSION, TOKEN_CHARS
 from app.domain.transactions import (
     TransactionContent,
-    TransactionState,
     TransactionStatus,
     TransactionType,
     TransactionVersion,
     require_recordable_date,
 )
+
+if TYPE_CHECKING:
+    from app.storage.auth import PostgresAuth
+
+
+class LedgerUnavailable(LookupError):
+    """Missing and inaccessible ledgers share the same public result."""
 
 
 class RevisionConflict(ValueError):
@@ -35,19 +47,111 @@ class RequestKeyConflict(RevisionConflict):
     """A request key is already bound to different content."""
 
 
-def active_ledger_context(connection, auth, token, ledger_id):
-    from app.storage.ledgers import LedgerUnavailable
+@dataclass(frozen=True, slots=True)
+class SessionAuth:
+    token: str
+    csrf_token: str | None = None
 
-    if auth is None:
-        raise RuntimeError("认证未配置")
-    principal = auth.session_in(connection, token, lock_user=True)
+
+@dataclass(frozen=True, slots=True)
+class LedgerWrite:
+    session: SessionAuth
+    ledger_id: UUID
+    key: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class Page:
+    offset: int = 0
+    limit: int = 50
+
+
+def token_digest(token: str, *, error: type[Exception], message: str) -> bytes:
+    if len(token) != TOKEN_CHARS or any(
+        not (character.isascii() and (character.isalnum() or character in "-_"))
+        for character in token
+    ):
+        raise error(message)
+    return hashlib.sha256(token.encode("ascii")).digest()
+
+
+_RECEIPT_TARGETS = {
+    "transaction_requests": "version_id",
+    "repayment_requests": "repayment_id",
+    "change_request_commands": "request_id",
+}
+
+
+class ReceiptStore:
+    def __init__(self, connection: Connection, table: str, user_id: UUID, req: LedgerWrite) -> None:
+        if table not in _RECEIPT_TARGETS:
+            raise ValueError("未知回执表")
+        self._connection = connection
+        self._table = table
+        self._user_id = user_id
+        self._req = req
+
+    def find(self, command: dict) -> dict | None:
+        query = sql.SQL(
+            "SELECT * FROM {} WHERE user_id = %s AND ledger_id = %s AND key = %s"
+        ).format(sql.Identifier(self._table))
+        with self._connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(query, (self._user_id, self._req.ledger_id, self._req.key))
+            receipt = cursor.fetchone()
+        if receipt is not None and receipt["command"] != command:
+            raise RequestKeyConflict("此请求键已用于不同内容")
+        return receipt
+
+    def save(self, command: dict, target_id: UUID, operation_id: UUID) -> None:
+        target_col = _RECEIPT_TARGETS[self._table]
+        query = sql.SQL(
+            "INSERT INTO {} (user_id, ledger_id, key, command, {}, operation_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s)"
+        ).format(sql.Identifier(self._table), sql.Identifier(target_col))
+        self._connection.execute(
+            query,
+            (
+                self._user_id,
+                self._req.ledger_id,
+                self._req.key,
+                Jsonb(command),
+                target_id,
+                operation_id,
+            ),
+        )
+
+
+@contextmanager
+def read_connection(dsn: str) -> Iterator[Connection]:
+    """Open one transaction at REPEATABLE READ READ ONLY so multi-query reads see one snapshot."""
+    with psycopg.connect(dsn) as connection:
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        yield connection
+
+
+def active_ledger_context(
+    connection: Connection,
+    auth: "PostgresAuth",
+    caller: SessionAuth,
+    ledger_id: UUID,
+    *,
+    writable: bool = False,
+) -> tuple[Ledger, Membership]:
+    principal = auth.session_in(
+        connection,
+        caller.token,
+        lock_user=writable,
+        csrf_token=caller.csrf_token,
+    )
     try:
-        ledger = LedgerRepository(connection).load_locked(ledger_id)
+        ledger = LedgerRepository(connection).load(ledger_id, for_update=writable)
         actor = ledger.member_for_user(principal.user_id)
-        if ledger.status.value == "DELETED":
+        if ledger.status == LedgerStatus.DELETED:
             raise PermissionError
     except PermissionError:
         raise LedgerUnavailable("账本不存在或不可访问") from None
+    if writable:
+        ledger.require_open()
     return ledger, actor
 
 
@@ -91,9 +195,10 @@ class LedgerRepository:
     def __init__(self, connection: Connection) -> None:
         self.connection = connection
 
-    def load_locked(self, ledger_id: UUID) -> Ledger:
+    def load(self, ledger_id: UUID, *, for_update: bool = False) -> Ledger:
+        lock = " FOR UPDATE" if for_update else ""
         with self.connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT * FROM ledgers WHERE id = %s FOR UPDATE", (ledger_id,))
+            cursor.execute(f"SELECT * FROM ledgers WHERE id = %s{lock}", (ledger_id,))
             row = cursor.fetchone()
             if row is None:
                 raise PermissionError("账本不存在或不可操作")
@@ -145,10 +250,13 @@ class VersionRepository:
     def __init__(self, connection: Connection) -> None:
         self.connection = connection
 
-    def load_locked(self, ledger_id: UUID, version_id: UUID) -> TransactionVersion:
+    def load(
+        self, ledger_id: UUID, version_id: UUID, *, for_update: bool = False
+    ) -> TransactionVersion:
+        lock = " FOR UPDATE" if for_update else ""
         with self.connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                "SELECT * FROM transaction_versions WHERE id = %s AND ledger_id = %s FOR UPDATE",
+                f"SELECT * FROM transaction_versions WHERE id = %s AND ledger_id = %s{lock}",
                 (version_id, ledger_id),
             )
             row = cursor.fetchone()
@@ -170,18 +278,18 @@ class VersionRepository:
             AllocationPlan(row["amount_cents"], shares),
             row["note"],
         )
-        return TransactionVersion.restore(
+        return TransactionVersion(
             row["id"],
             row["entered_by_membership_id"],
             content,
             ledger_id=ledger_id,
-            state=TransactionState(
-                TransactionStatus(row["status"]),
-                row["row_revision"],
-                row["reviewed_by_membership_id"],
-                row["reason"],
-                TransactionStatus(row["voided_from_status"]) if row["voided_from_status"] else None,
-            ),
+            status=TransactionStatus(row["status"]),
+            row_revision=row["row_revision"],
+            reviewed_by_membership_id=row["reviewed_by_membership_id"],
+            reason=row["reason"],
+            voided_from_status=TransactionStatus(row["voided_from_status"])
+            if row["voided_from_status"]
+            else None,
         )
 
     def insert(self, version: TransactionVersion) -> None:
@@ -194,12 +302,16 @@ class VersionRepository:
         )
         self._insert_version(version, version.id, 1)
 
-    def insert_correction(self, version, transaction_id, version_no):
+    def insert_correction(
+        self, version: TransactionVersion, transaction_id: UUID, version_no: int
+    ) -> None:
         if version.status != TransactionStatus.APPROVED or version_no < MIN_CORRECTION_VERSION:
             raise ValueError("更正必须生成下一已审核版本")
         self._insert_version(version, transaction_id, version_no)
 
-    def _insert_version(self, version, transaction_id, version_no):
+    def _insert_version(
+        self, version: TransactionVersion, transaction_id: UUID, version_no: int
+    ) -> None:
         self.connection.execute(
             "INSERT INTO transaction_versions "
             "(id,ledger_id,entered_by_membership_id,type,amount_cents,occurred_on,"
@@ -213,7 +325,13 @@ class VersionRepository:
         )
         self._write_allocations(version)
 
-    def save(self, version: TransactionVersion, expected_revision: int) -> None:
+    def save(
+        self,
+        version: TransactionVersion,
+        expected_revision: int,
+        *,
+        update_allocations: bool = False,
+    ) -> None:
         record = version_record(version)
         record["expected_revision"] = expected_revision
         result = self.connection.execute(
@@ -228,8 +346,9 @@ class VersionRepository:
         )
         if result.rowcount != 1:
             raise RevisionConflict("版本已变化，请刷新后重试")
-        self.connection.execute("DELETE FROM allocations WHERE version_id = %s", (version.id,))
-        self._write_allocations(version)
+        if update_allocations:
+            self.connection.execute("DELETE FROM allocations WHERE version_id = %s", (version.id,))
+            self._write_allocations(version)
 
     def _write_allocations(self, version: TransactionVersion) -> None:
         with self.connection.cursor() as cursor:
@@ -270,7 +389,7 @@ class VersionRepository:
         return operation_id
 
 
-def transaction_content(ledger, data, base=None):
+def transaction_content(ledger: Ledger, data: dict) -> TransactionContent:
     shares = data["shares"]
     ids = [UUID(item["membership_id"]) for item in shares]
     if len(ids) != len(set(ids)):
@@ -281,9 +400,6 @@ def transaction_content(ledger, data, base=None):
         members = {m.id: m for m in ledger.memberships}
         if any(mid not in members for mid in ids):
             raise PermissionError("成员必须属于本账本")
-        if base is None:
-            for mid in ids:
-                ledger.require_member(mid)
         plan = AllocationPlan.equally(
             data["amount_cents"], {mid: members[mid].join_seq for mid in ids}
         )
@@ -306,7 +422,9 @@ def transaction_content(ledger, data, base=None):
     )
 
 
-def version_info(connection, ledger, actor, version):
+def version_info(
+    connection: Connection, ledger: Ledger, actor: Membership, version: TransactionVersion
+) -> dict:
     row = connection.execute(
         "SELECT v.transaction_id,v.version_no,v.created_at,t.current_version_id, "
         "t.created_by_membership_id,t.created_at "
@@ -318,7 +436,7 @@ def version_info(connection, ledger, actor, version):
         "SELECT id,applicant_id FROM change_requests WHERE transaction_id=%s AND status='PENDING'",
         (row[0],),
     ).fetchone()
-    writable = ledger.status.value == "ACTIVE"
+    writable = ledger.status == LedgerStatus.ACTIVE
     owner = actor.id == version.entered_by_membership_id
     editable = (
         writable

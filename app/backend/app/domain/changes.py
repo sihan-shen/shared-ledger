@@ -5,8 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from app.domain.allocations import MAX_TRANSACTION_CENTS
-from app.domain.limits import MAX_REASON_CHARS
+from app.domain.limits import MAX_TRANSACTION_CENTS, required_reason
 from app.domain.transactions import TransactionContent, TransactionType
 
 
@@ -26,19 +25,6 @@ class ChangeConflict(ValueError):
     """The current basis or another pending attempt prevents this operation."""
 
 
-def required_reason(value):
-    if not isinstance(value, str) or not value.strip() or len(value.strip()) > MAX_REASON_CHARS:
-        raise ValueError("原因须为1至200字")
-    return value.strip()
-
-
-def relations(content):
-    return frozenset(
-        {(content.cash_actor_membership_id, "CASH")}
-        | {(share.member_id, "SHARE") for share in content.allocation_plan.shares}
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class RefundDetails:
     amount_cents: int
@@ -46,13 +32,8 @@ class RefundDetails:
     agreement: str
 
     def __post_init__(self):
-        if (
-            type(self.amount_cents) is not int
-            or not 1 <= self.amount_cents <= MAX_TRANSACTION_CENTS
-        ):
+        if not 1 <= self.amount_cents <= MAX_TRANSACTION_CENTS:
             raise ValueError("退款金额必须为1至9,999,999整数分")
-        if not isinstance(self.received_by_membership_id, UUID):
-            raise ValueError("实际退款收款人必须使用成员身份ID")
         object.__setattr__(self, "agreement", required_reason(self.agreement))
 
     def validate_adjustment(self, base, kind, proposed):
@@ -101,24 +82,20 @@ class ChangeRequest:
         object.__setattr__(self, "removed_left_relations", frozenset(self.removed_left_relations))
 
     def _require_fields(self):
-        if not isinstance(self.kind, ChangeKind):
-            raise ValueError("申请类型无效")
         if self.kind == ChangeKind.CORRECTION:
-            if not isinstance(self.proposed, TransactionContent):
+            if self.proposed is None:
                 raise ValueError("更正必须提供完整有效内容")
-        elif self.proposed is not None or self.removed_left_relations:
-            raise ValueError("作废申请不能修改原账内容或分配")
-        if self.refund_metadata is not None and not isinstance(self.refund_metadata, RefundDetails):
-            raise ValueError("退款资料无效")
-        required_reason(self.reason)
-        if not isinstance(self.status, ChangeStatus) or self.created_at.tzinfo is None:
+        elif self.kind == ChangeKind.VOID:
+            if self.proposed is not None or self.removed_left_relations:
+                raise ValueError("作废申请不能修改原账内容或分配")
+        else:
+            raise ValueError("申请类型无效")
+        object.__setattr__(self, "reason", required_reason(self.reason))
+        if self.status not in ChangeStatus or self.created_at.tzinfo is None:
             raise ValueError("申请状态或时间无效")
-        if any(type(n) is not int or n < 1 for n in (self.attempt_no, self.row_revision)):
+        if self.attempt_no < 1 or self.row_revision < 1:
             raise ValueError("申请次数和修订号必须为正整数")
-        if any(
-            not isinstance(mid, UUID) or role not in ("CASH", "SHARE")
-            for mid, role in self.removed_left_relations
-        ):
+        if any(role not in ("CASH", "SHARE") for _, role in self.removed_left_relations):
             raise ValueError("退出关系记录无效")
 
     def _require_lifecycle(self):
@@ -135,7 +112,7 @@ class ChangeRequest:
             ):
                 raise ValueError("待处理申请不能预填处理结果")
         elif (
-            not isinstance(self.handled_by, UUID)
+            self.handled_by is None
             or self.handled_at is None
             or self.handled_at.tzinfo is None
             or self.handled_at < self.created_at
@@ -145,7 +122,7 @@ class ChangeRequest:
         if has_result != (self.result_version_id is not None):
             raise ValueError("只有通过的更正申请必须关联新生效版本")
         if self.status in (ChangeStatus.REJECTED, ChangeStatus.WITHDRAWN):
-            required_reason(self.decision_reason)
+            object.__setattr__(self, "decision_reason", required_reason(self.decision_reason))
         elif self.decision_reason is not None:
             raise ValueError("此状态不能携带驳回或撤回原因")
         if self.status == ChangeStatus.WITHDRAWN and self.handled_by != self.applicant_id:

@@ -2,19 +2,19 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { parseRepaymentMoney } from "@/lib/repayment-money";
+import { parseMoney } from "@/lib/money";
 
 export function RepaymentForm({ payees, disabled, initialPayee = "", initialAmount = "", onSave }: {
   payees: { id: string; display_name: string | null }[]; disabled: boolean;
   initialPayee?: string; initialAmount?: string;
-  onSave: (payeeId: string, amountCents: string) => void;
+  onSave: (payeeId: string, amountCents: number) => void;
 }) {
   const [payee, setPayee] = useState(initialPayee);
   const [amount, setAmount] = useState(initialAmount);
   const [error, setError] = useState("");
   return <form className="grid gap-4" onSubmit={e => {
     e.preventDefault(); setError("");
-    const cents = parseRepaymentMoney(amount);
+    const cents = parseMoney(amount, Number.MAX_SAFE_INTEGER);
     if (!cents || !payees.some(p => p.id === payee)) {
       setError("请选择收款人，并填写大于零、最多两位小数的实际还款金额。"); return;
     }

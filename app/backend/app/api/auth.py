@@ -7,7 +7,14 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from app.api.session import COOKIE_NAME, auth_store, require_origin, session_token, verify_csrf
+from app.api.session import (
+    COOKIE_NAME,
+    WriteCaller,
+    auth_store,
+    require_origin,
+    session_token,
+)
+from app.domain.limits import MAX_ACCOUNT_CHARS, MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS
 from app.storage.auth import SESSION_LIFETIME, SessionPrincipal
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
@@ -15,14 +22,16 @@ router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
 class LoginInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    account: str = Field(min_length=1, max_length=64)
-    password: SecretStr = Field(min_length=1, max_length=128, repr=False)
+    account: str = Field(min_length=1, max_length=MAX_ACCOUNT_CHARS)
+    password: SecretStr = Field(min_length=1, max_length=MAX_PASSWORD_CHARS, repr=False)
 
 
 class PasswordInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    current_password: SecretStr = Field(min_length=1, max_length=128, repr=False)
-    new_password: SecretStr = Field(min_length=8, max_length=128, repr=False)
+    current_password: SecretStr = Field(min_length=1, max_length=MAX_PASSWORD_CHARS, repr=False)
+    new_password: SecretStr = Field(
+        min_length=MIN_PASSWORD_CHARS, max_length=MAX_PASSWORD_CHARS, repr=False
+    )
 
 
 class SessionInfo(BaseModel):
@@ -66,12 +75,13 @@ def session(request: Request) -> SessionInfo:
 
 
 @router.post("/change-password", response_model=SessionInfo)
-def change_password(body: PasswordInput, request: Request, response: Response) -> SessionInfo:
+def change_password(
+    body: PasswordInput, request: Request, response: Response, caller: WriteCaller
+) -> SessionInfo:
     store = auth_store(request)
-    verify_csrf(request, store)
     try:
         token, principal = store.change_password(
-            session_token(request),
+            caller,
             body.current_password.get_secret_value(),
             body.new_password.get_secret_value(),
         )
@@ -81,10 +91,8 @@ def change_password(body: PasswordInput, request: Request, response: Response) -
 
 
 @router.post("/logout", status_code=204, response_class=Response)
-def logout(request: Request, response: Response) -> None:
-    store = auth_store(request)
-    verify_csrf(request, store)
-    store.logout(session_token(request))
+def logout(request: Request, response: Response, caller: WriteCaller) -> None:
+    auth_store(request).logout(caller)
     response.delete_cookie(
         COOKIE_NAME,
         path="/api",

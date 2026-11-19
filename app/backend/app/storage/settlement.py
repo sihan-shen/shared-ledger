@@ -1,28 +1,39 @@
-"""Authenticated offline settlement, serialized with every other ledger writer."""
+"""Authenticated offline settlement, serialized on writes, unlocked on reads."""
 
-from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import psycopg
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
 
+from app.domain.ledgers import LedgerStatus
 from app.domain.repayments import Repayment, RepaymentStatus
 from app.storage.accounting import AccountingRepository
-from app.storage.ledgers import LedgerUnavailable
 from app.storage.repayment_repository import RepaymentRepository, repayment_snapshot
-from app.storage.repository import LedgerRepository, RequestKeyConflict, RevisionConflict
+from app.storage.repository import (
+    LedgerRepository,
+    LedgerUnavailable,
+    LedgerWrite,
+    Page,
+    ReceiptStore,
+    RevisionConflict,
+    SessionAuth,
+    read_connection,
+)
 
 
-@dataclass(frozen=True, slots=True)
-class RepaymentDraft:
-    action: str
-    repayment_id: UUID | None = None
-    payee_id: UUID | None = None
-    amount_cents: int | None = None
-    expected_revision: int | None = None
-    reason: str | None = None
+def _repayment_command(action: str, **fields) -> dict:
+    repayment_id = fields.get("repayment_id")
+    payee_id = fields.get("payee_id")
+    reason = fields.get("reason")
+    return {
+        "action": action,
+        "repayment_id": str(repayment_id) if repayment_id else None,
+        "payee_id": str(payee_id) if payee_id else None,
+        "amount_cents": fields.get("amount_cents"),
+        "expected_revision": fields.get("expected_revision"),
+        "reason": reason.strip() if reason is not None else None,
+    }
 
 
 class PostgresSettlement:
@@ -42,10 +53,12 @@ class PostgresSettlement:
         }
         return {m.id for m in ledger.memberships if m.status.value == "ACTIVE" or m.id in closed}
 
-    def _context(self, connection, token, ledger_id):
-        principal = self._auth.session_in(connection, token, lock_user=True)
+    def _context(self, connection, caller: SessionAuth, ledger_id: UUID, *, writable: bool = False):
+        principal = self._auth.session_in(
+            connection, caller.token, lock_user=writable, csrf_token=caller.csrf_token
+        )
         try:
-            ledger = LedgerRepository(connection).load_locked(ledger_id)
+            ledger = LedgerRepository(connection).load(ledger_id, for_update=writable)
         except PermissionError:
             raise LedgerUnavailable("账本不存在或不可访问") from None
         eligible = self._eligible(connection, ledger)
@@ -53,8 +66,10 @@ class PostgresSettlement:
             (m for m in ledger.memberships if m.user_id == principal.user_id and m.id in eligible),
             None,
         )
-        if actor is None or ledger.status.value == "DELETED":
+        if actor is None or ledger.status == LedgerStatus.DELETED:
             raise LedgerUnavailable("账本不存在或不可访问")
+        if writable:
+            ledger.require_open()
         return ledger, actor, eligible
 
     @staticmethod
@@ -73,7 +88,9 @@ class PostgresSettlement:
 
     @staticmethod
     def _info(connection, ledger, actor, repayment):
-        pending = ledger.status.value == "ACTIVE" and repayment.status == RepaymentStatus.PENDING
+        pending = (
+            ledger.status == LedgerStatus.ACTIVE and repayment.status == RepaymentStatus.PENDING
+        )
         trigger = None
         if repayment.trigger_audit_id:
             row = connection.execute(
@@ -87,17 +104,16 @@ class PostgresSettlement:
             }
         return {
             **repayment_snapshot(repayment),
-            "amount_cents": str(repayment.amount_cents),
             "can_confirm": pending and actor.id == repayment.payee_id,
             "can_reject": pending and actor.id == repayment.payee_id,
             "can_cancel": pending and actor.id == repayment.payer_id,
             "trigger": trigger,
         }
 
-    def summary(self, token, ledger_id):
-        with psycopg.connect(self._dsn) as connection:
-            ledger, actor, eligible = self._context(connection, token, ledger_id)
-            repayments = RepaymentRepository(connection).list_locked(ledger.id)
+    def summary(self, caller: SessionAuth, ledger_id: UUID):
+        with read_connection(self._dsn) as connection:
+            ledger, actor, eligible = self._context(connection, caller, ledger_id)
+            repayments = RepaymentRepository(connection).list(ledger.id)
             snapshot = AccountingRepository(connection).snapshot(ledger, repayments)
             names = dict(
                 connection.execute(
@@ -132,11 +148,11 @@ class PostgresSettlement:
                 if active or m.id == actor.id:
                     pay, receive = snapshot.quotas(m.id)
                     item.update(
-                        balance_cents=str(snapshot.balances[m.id]),
-                        pending_outgoing_cents=str(snapshot.outgoing[m.id]),
-                        pending_incoming_cents=str(snapshot.incoming[m.id]),
-                        available_pay_cents=str(pay),
-                        available_receive_cents=str(receive),
+                        balance_cents=snapshot.balances[m.id],
+                        pending_outgoing_cents=snapshot.outgoing[m.id],
+                        pending_incoming_cents=snapshot.incoming[m.id],
+                        available_pay_cents=pay,
+                        available_receive_cents=receive,
                     )
                 members.append(item)
             return {
@@ -145,7 +161,7 @@ class PostgresSettlement:
                 "status": ledger.status.value,
                 "membership_id": actor.id,
                 "scope": "LEDGER" if active else "OWN_HISTORY",
-                "can_register": ledger.status.value == "ACTIVE" and own_pay > 0,
+                "can_register": ledger.status == LedgerStatus.ACTIVE and own_pay > 0,
                 "members": members,
                 "payees": [
                     {"id": m.id, "display_name": names[m.id]}
@@ -156,112 +172,151 @@ class PostgresSettlement:
                     and snapshot.quotas(m.id)[1] > 0
                 ],
                 "suggestions": [
-                    {"payer_id": p, "payee_id": q, "amount_cents": str(n)}
+                    {"payer_id": p, "payee_id": q, "amount_cents": n}
                     for p, q, n in snapshot.suggestions()
                     if active and p in eligible and q in eligible
                 ],
             }
 
-    def list(self, token, ledger_id, view="all", offset=0, limit=50):
-        with psycopg.connect(self._dsn) as connection:
-            ledger, actor, _ = self._context(connection, token, ledger_id)
+    def list(self, caller: SessionAuth, ledger_id: UUID, view: str, page: Page):
+        with read_connection(self._dsn) as connection:
+            ledger, actor, _ = self._context(connection, caller, ledger_id)
             rows = [
                 r
-                for r in reversed(RepaymentRepository(connection).list_locked(ledger.id))
+                for r in reversed(RepaymentRepository(connection).list(ledger.id))
                 if self._visible(actor, r)
                 and (view != "incoming" or r.payee_id == actor.id)
                 and (view != "outgoing" or r.payer_id == actor.id)
                 and (view != "pending" or r.status == RepaymentStatus.PENDING)
             ]
+            end = page.offset + page.limit
             return {
                 "items": [
-                    self._info(connection, ledger, actor, r) for r in rows[offset : offset + limit]
+                    self._info(connection, ledger, actor, r) for r in rows[page.offset : end]
                 ],
-                "next_offset": offset + limit if len(rows) > offset + limit else None,
+                "next_offset": end if len(rows) > end else None,
             }
 
-    def get(self, token, ledger_id, repayment_id):
-        with psycopg.connect(self._dsn) as connection:
-            ledger, actor, _ = self._context(connection, token, ledger_id)
+    def get(self, caller: SessionAuth, ledger_id: UUID, repayment_id: UUID):
+        with read_connection(self._dsn) as connection:
+            ledger, actor, _ = self._context(connection, caller, ledger_id)
             repayment = self._find(
-                actor, RepaymentRepository(connection).list_locked(ledger.id), repayment_id
+                actor, RepaymentRepository(connection).list(ledger.id), repayment_id
             )
             return self._info(connection, ledger, actor, repayment)
 
-    def execute(
-        self,
-        token,
-        ledger_id,
-        key,
-        draft: RepaymentDraft,
-    ):
-        action = draft.action
-        repayment_id = draft.repayment_id
-        payee_id = draft.payee_id
-        amount_cents = draft.amount_cents
-        expected_revision = draft.expected_revision
-        reason = draft.reason
-        if action not in ("CREATE", "CONFIRM", "REJECT", "CANCEL"):
-            raise ValueError("未知还款操作")
-        reason = reason.strip() if reason is not None else None
-        command = {
-            "action": action,
-            "repayment_id": str(repayment_id) if repayment_id else None,
-            "payee_id": str(payee_id) if payee_id else None,
-            "amount_cents": amount_cents,
-            "expected_revision": expected_revision,
-            "reason": reason,
-        }
+    def create(self, req: LedgerWrite, payee_id: UUID, amount_cents: int):
+        command = _repayment_command("CREATE", payee_id=payee_id, amount_cents=amount_cents)
         with psycopg.connect(self._dsn) as connection:
-            ledger, actor, eligible = self._context(connection, token, ledger_id)
-            ledger.require_open()
+            ledger, actor, eligible = self._context(
+                connection, req.session, req.ledger_id, writable=True
+            )
+            receipts = ReceiptStore(connection, "repayment_requests", actor.user_id, req)
             repository = RepaymentRepository(connection)
-            repayments = repository.list_locked(ledger.id)
-            with connection.cursor(row_factory=dict_row) as cursor:
-                cursor.execute(
-                    "SELECT * FROM repayment_requests WHERE user_id=%s AND ledger_id=%s AND key=%s",
-                    (actor.user_id, ledger.id, key),
-                )
-                previous = cursor.fetchone()
-            if previous:
-                if previous["command"] != command:
-                    raise RequestKeyConflict("此请求键已用于不同内容")
+            repayments = repository.list(ledger.id, for_update=True)
+            previous = receipts.find(command)
+            if previous is not None:
+                repayment = self._find(actor, repayments, previous["repayment_id"])
+                repayment.authorize(actor.id, "CREATE")
+                return {
+                    **self._info(connection, ledger, actor, repayment),
+                    "operation_id": previous["operation_id"],
+                }
+            if payee_id not in eligible:
+                raise PermissionError("收款人须为本账本允许结算的成员")
+            snapshot = AccountingRepository(connection).snapshot(
+                ledger, repayments, for_update=True
+            )
+            snapshot.require_payment(actor.id, payee_id, amount_cents)
+            repayment = Repayment(
+                uuid4(), ledger.id, actor.id, payee_id, amount_cents, datetime.now(UTC)
+            )
+            repository.insert(repayment)
+            operation_id = repository.append_audit(repayment, actor, "CREATE_REPAYMENT", None)
+            receipts.save(command, repayment.id, operation_id)
+            return {
+                **self._info(connection, ledger, actor, repayment),
+                "operation_id": operation_id,
+            }
+
+    def confirm(self, req: LedgerWrite, repayment_id: UUID, expected_revision: int):
+        command = _repayment_command(
+            "CONFIRM", repayment_id=repayment_id, expected_revision=expected_revision
+        )
+
+        def check_quota(
+            connection,
+            ledger,
+            eligible: set[UUID],
+            repayments: tuple[Repayment, ...],
+            before: Repayment,
+        ):
+            if before.payer_id not in eligible or before.payee_id not in eligible:
+                raise PermissionError("还款双方当前不具备结算资格")
+            snapshot = AccountingRepository(connection).snapshot(
+                ledger, repayments, for_update=True
+            )
+            snapshot.require_payment(
+                before.payer_id, before.payee_id, before.amount_cents, exclude=before.id
+            )
+
+        return self._transition(
+            req, repayment_id, expected_revision, command, before_check=check_quota
+        )
+
+    def reject(self, req: LedgerWrite, repayment_id: UUID, expected_revision: int, reason: str):
+        command = _repayment_command(
+            "REJECT",
+            repayment_id=repayment_id,
+            expected_revision=expected_revision,
+            reason=reason,
+        )
+        return self._transition(req, repayment_id, expected_revision, command)
+
+    def cancel(self, req: LedgerWrite, repayment_id: UUID, expected_revision: int):
+        command = _repayment_command(
+            "CANCEL", repayment_id=repayment_id, expected_revision=expected_revision
+        )
+        return self._transition(req, repayment_id, expected_revision, command)
+
+    def _transition(
+        self,
+        req: LedgerWrite,
+        repayment_id: UUID,
+        expected_revision: int,
+        command: dict,
+        before_check: Callable[..., None] | None = None,
+    ):
+        action = command["action"]
+        reason = command.get("reason")
+        with psycopg.connect(self._dsn) as connection:
+            ledger, actor, eligible = self._context(
+                connection, req.session, req.ledger_id, writable=True
+            )
+            receipts = ReceiptStore(connection, "repayment_requests", actor.user_id, req)
+            repository = RepaymentRepository(connection)
+            repayments = repository.list(ledger.id, for_update=True)
+            previous = receipts.find(command)
+            if previous is not None:
                 repayment = self._find(actor, repayments, previous["repayment_id"])
                 repayment.authorize(actor.id, action)
                 return {
                     **self._info(connection, ledger, actor, repayment),
                     "operation_id": previous["operation_id"],
                 }
-            snapshot = AccountingRepository(connection).snapshot(ledger, repayments)
-            now = datetime.now(UTC)
-            before = None
-            if action == "CREATE":
-                if payee_id not in eligible:
-                    raise PermissionError("收款人须为本账本允许结算的成员")
-                snapshot.require_payment(actor.id, payee_id, amount_cents)
-                repayment = Repayment(uuid4(), ledger.id, actor.id, payee_id, amount_cents, now)
-                repository.insert(repayment)
-            else:
-                before = self._find(actor, repayments, repayment_id)
-                before.authorize(actor.id, action)
-                if before.row_revision != expected_revision:
-                    raise RevisionConflict("还款已变化，请刷新后重试")
-                before.require_pending()
-                if action == "CONFIRM":
-                    if before.payer_id not in eligible or before.payee_id not in eligible:
-                        raise PermissionError("还款双方当前不具备结算资格")
-                    snapshot.require_payment(
-                        before.payer_id, before.payee_id, before.amount_cents, exclude=before.id
-                    )
-                repayment = before.handle(actor.id, action, now, reason)
-                repository.save(repayment, expected_revision)
+            before = self._find(actor, repayments, repayment_id)
+            before.authorize(actor.id, action)
+            if before.row_revision != expected_revision:
+                raise RevisionConflict("还款已变化，请刷新后重试")
+            before.require_pending()
+            if before_check is not None:
+                before_check(connection, ledger, eligible, repayments, before)
+            repayment = before.handle(actor.id, action, datetime.now(UTC), reason)
+            repository.save(repayment, expected_revision)
             operation_id = repository.append_audit(repayment, actor, action + "_REPAYMENT", before)
             if action == "CONFIRM":
                 AccountingRepository(connection).reconcile(ledger, actor, operation_id)
-            connection.execute(
-                "INSERT INTO repayment_requests VALUES (%s,%s,%s,%s,%s,%s)",
-                (actor.user_id, ledger.id, key, Jsonb(command), repayment.id, operation_id),
-            )
+            receipts.save(command, repayment.id, operation_id)
             return {
                 **self._info(connection, ledger, actor, repayment),
                 "operation_id": operation_id,

@@ -134,18 +134,18 @@ export interface LedgerFigures {
 
 export interface SettlementMember {
   id: string; display_name: string | null; status: "ACTIVE" | "LEFT"; eligible: boolean;
-  balance_cents?: string; pending_outgoing_cents?: string; pending_incoming_cents?: string;
-  available_pay_cents?: string; available_receive_cents?: string;
+  balance_cents?: number; pending_outgoing_cents?: number; pending_incoming_cents?: number;
+  available_pay_cents?: number; available_receive_cents?: number;
 }
 export interface SettlementInfo {
   ledger_id: string; name: string; status: "ACTIVE" | "ARCHIVED";
   membership_id: string; scope: "LEDGER" | "OWN_HISTORY"; can_register: boolean;
   members: SettlementMember[];
   payees: { id: string; display_name: string | null }[];
-  suggestions: { payer_id: string; payee_id: string; amount_cents: string }[];
+  suggestions: { payer_id: string; payee_id: string; amount_cents: number }[];
 }
 export interface RepaymentInfo {
-  id: string; payer_id: string; payee_id: string; amount_cents: string;
+  id: string; payer_id: string; payee_id: string; amount_cents: number;
   status: "PENDING" | "CONFIRMED" | "REJECTED" | "CANCELLED";
   row_revision: number; created_at: string; handled_at: string | null;
   handled_by: string | null; reason: string | null;
@@ -155,7 +155,7 @@ export interface RepaymentInfo {
 }
 export interface RepaymentCommand {
   key: string; action: "CREATE" | "CONFIRM" | "REJECT" | "CANCEL";
-  repayment_id?: string; payee_id?: string; amount_cents?: string;
+  repayment_id?: string; payee_id?: string; amount_cents?: number;
   expected_revision?: number; reason?: string;
 }
 

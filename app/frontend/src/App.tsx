@@ -1,16 +1,14 @@
-import { Fragment, lazy, Suspense, useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { errorMessage } from "@/api/ledger-api";
 import { Button } from "@/components/ui/button";
 import { AccountPage } from "@/pages/account-page";
+import { ChangeDetailPage, ChangeEntryPage, ChangeListPage, VersionHistoryPage } from "@/pages/change-pages";
+import { SettlementPage } from "@/pages/connected-settlement-page";
 import { LedgerCreatePage, LedgerDetailPage, LedgerListPage } from "@/pages/ledger-pages";
 import { JoinPage, MembersPage } from "@/pages/member-pages";
-import { SettlementPage } from "@/pages/connected-settlement-page";
-import { TransactionEntryPage, TransactionDetailPage, TransactionListPage } from "@/pages/transaction-pages";
-import { ChangeDetailPage, ChangeEntryPage, ChangeListPage, VersionHistoryPage } from "@/pages/change-pages";
+import { TransactionDetailPage, TransactionEntryPage, TransactionListPage } from "@/pages/transaction-pages";
 import { SessionProvider, useSession } from "@/state/session";
-
-const PrototypeApp = lazy(() => import("@/pages/prototype-app"));
 
 function Protected({ children, allowRestricted = false }: { children: ReactNode; allowRestricted?: boolean }) {
   const { session } = useSession();
@@ -73,17 +71,9 @@ function ConnectedApp() {
             <Route path="*" element={<div className="grid gap-4"><h1 className="page-title">页面不存在</h1><Link to="/ledgers" className="text-primary">返回我的账本</Link></div>} />
           </Routes></div>}
     </main>
-    <footer className="mx-auto max-w-4xl border-t px-5 py-6 text-xs text-muted-foreground sm:px-8">
-      <Link to="/prototype" className="underline underline-offset-4">查看界面原型（演示数据）</Link>
-    </footer>
   </div>;
 }
 
 export default function App() {
-  const { pathname } = useLocation();
-  const prototype = ["/prototype", "/entry", "/review", "/settlement", "/admin", "/components", "/design"]
-    .some(path => pathname === path || pathname.startsWith(`${path}/`));
-  return prototype ? <Suspense fallback={<p role="status" className="p-8">正在打开原型…</p>}>
-    <PrototypeApp />
-  </Suspense> : <SessionProvider><ConnectedApp /></SessionProvider>;
+  return <SessionProvider><ConnectedApp /></SessionProvider>;
 }

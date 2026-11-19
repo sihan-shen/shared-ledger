@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
-MAX_TRANSACTION_CENTS = 9_999_999
+from app.domain.limits import MAX_TRANSACTION_CENTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,9 +13,7 @@ class Allocation:
     amount_cents: int
 
     def __post_init__(self) -> None:
-        if not isinstance(self.member_id, UUID):
-            raise ValueError("分配成员必须使用成员身份ID")
-        if type(self.amount_cents) is not int or self.amount_cents < 0:
+        if self.amount_cents < 0:
             raise ValueError("分配金额必须是非负整数分")
 
 
@@ -27,13 +25,10 @@ class AllocationPlan:
     shares: tuple[Allocation, ...]
 
     def __post_init__(self) -> None:
-        if (
-            type(self.amount_cents) is not int
-            or not 1 <= self.amount_cents <= MAX_TRANSACTION_CENTS
-        ):
+        if not 1 <= self.amount_cents <= MAX_TRANSACTION_CENTS:
             raise ValueError("收支金额必须为1至9,999,999整数分")
         shares = tuple(self.shares)
-        if not shares or any(not isinstance(share, Allocation) for share in shares):
+        if not shares:
             raise ValueError("必须提供至少一项有效分配")
         if len({share.member_id for share in shares}) != len(shares):
             raise ValueError("同一成员不能重复参与分配")
@@ -46,12 +41,10 @@ class AllocationPlan:
         cls, amount_cents: int, member_join_sequences: Mapping[UUID, int]
     ) -> "AllocationPlan":
         """The caller supplies verified members and their fixed first-join sequences."""
-        if type(amount_cents) is not int or not 1 <= amount_cents <= MAX_TRANSACTION_CENTS:
-            raise ValueError("收支金额必须为1至9,999,999整数分")
         if not member_join_sequences:
             raise ValueError("至少选择一位分配成员")
         sequences = tuple(member_join_sequences.values())
-        if any(type(sequence) is not int or sequence < 1 for sequence in sequences):
+        if any(sequence < 1 for sequence in sequences):
             raise ValueError("首次加入顺序必须是正整数")
         if len(set(sequences)) != len(sequences):
             raise ValueError("成员的首次加入顺序不能重复")

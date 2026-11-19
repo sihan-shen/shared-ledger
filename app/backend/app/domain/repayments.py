@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from app.domain.limits import MAX_REASON_CHARS
+from app.domain.limits import required_reason
 
 
 class SettlementConflict(ValueError):
@@ -43,28 +43,20 @@ class Repayment:
     def _require_parties(self):
         if self.payer_id == self.payee_id:
             raise ValueError("不能向自己还款")
-        if type(self.amount_cents) is not int or self.amount_cents <= 0:
+        if self.amount_cents <= 0:
             raise ValueError("还款金额必须为正整数分")
-        if type(self.row_revision) is not int or self.row_revision < 1:
+        if self.row_revision < 1:
             raise ValueError("修订号必须为正整数")
 
     def _require_lifecycle(self):
-        if (
-            not isinstance(self.status, RepaymentStatus)
-            or not isinstance(self.created_at, datetime)
-            or self.created_at.tzinfo is None
-        ):
+        if self.status not in RepaymentStatus or self.created_at.tzinfo is None:
             raise ValueError("还款状态或时间无效")
         pending = self.status == RepaymentStatus.PENDING
         if pending != (self.handled_at is None and self.handled_by is None):
             raise ValueError("还款处理信息与状态不一致")
         if not pending and (self.handled_at is None or self.handled_by is None):
             raise ValueError("缺少还款处理信息")
-        if not pending and (
-            not isinstance(self.handled_by, UUID)
-            or self.handled_at.tzinfo is None
-            or self.handled_at < self.created_at
-        ):
+        if not pending and (self.handled_at.tzinfo is None or self.handled_at < self.created_at):
             raise ValueError("还款处理人或处理时间无效")
         if (
             self.status in (RepaymentStatus.CONFIRMED, RepaymentStatus.REJECTED)
@@ -83,12 +75,7 @@ class Repayment:
 
     def _require_reason(self):
         if self.status in (RepaymentStatus.REJECTED, RepaymentStatus.CANCELLED):
-            if (
-                not isinstance(self.reason, str)
-                or not self.reason.strip()
-                or len(self.reason) > MAX_REASON_CHARS
-            ):
-                raise ValueError("拒绝或撤销原因须为1至200字")
+            object.__setattr__(self, "reason", required_reason(self.reason))
         elif self.reason is not None:
             raise ValueError("此状态不能携带拒绝或撤销原因")
 
@@ -112,8 +99,8 @@ class Repayment:
             row_revision=self.row_revision + 1,
             handled_at=now,
             handled_by=actor_id,
-            reason=reason.strip()
-            if action == "REJECT" and reason
+            reason=required_reason(reason)
+            if action == "REJECT"
             else "付款人撤销"
             if action == "CANCEL"
             else None,
@@ -157,7 +144,7 @@ class Settlement:
     def require_payment(
         self, payer: UUID, payee: UUID, amount: int, *, exclude: UUID | None = None
     ):
-        if payer == payee or type(amount) is not int or amount <= 0:
+        if payer == payee or amount <= 0:
             raise ValueError("还款双方须不同且金额为正整数分")
         if payer not in self.balances or payee not in self.balances:
             raise PermissionError("还款双方须属于本账本")

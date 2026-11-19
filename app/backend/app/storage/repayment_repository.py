@@ -1,4 +1,4 @@
-"""Repayment persistence on the caller's locked ledger and transaction."""
+"""Repayment persistence on the caller's ledger transaction."""
 
 from dataclasses import asdict
 from datetime import datetime
@@ -26,10 +26,11 @@ class RepaymentRepository:
     def __init__(self, connection):
         self.connection = connection
 
-    def list_locked(self, ledger_id: UUID) -> tuple[Repayment, ...]:
+    def list(self, ledger_id: UUID, *, for_update: bool = False) -> tuple[Repayment, ...]:
+        lock = " FOR UPDATE" if for_update else ""
         with self.connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                "SELECT * FROM repayments WHERE ledger_id=%s ORDER BY created_at,id FOR UPDATE",
+                f"SELECT * FROM repayments WHERE ledger_id=%s ORDER BY created_at,id{lock}",
                 (ledger_id,),
             )
             return tuple(

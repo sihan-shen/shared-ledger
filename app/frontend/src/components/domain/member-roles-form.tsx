@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { MemberInfo, MembershipRole } from "@/api/ledger-api";
 import { Button } from "@/components/ui/button";
-
-export const roleLabels: Record<MembershipRole, string> = { MEMBER: "普通成员", ADMIN: "管理员", REVIEWER: "审核员" };
+import { roleLabels } from "@/lib/format";
 
 export function MemberRolesForm({ member, disabled, onSave }: {
   member: MemberInfo;

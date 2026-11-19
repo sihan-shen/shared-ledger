@@ -1,6 +1,6 @@
 """Persistent accounts and opaque sessions; no client-supplied identity is trusted."""
 
-import hashlib
+import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -10,9 +10,14 @@ import psycopg
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from app.application.auth import AuthenticationError, AuthService, PasswordChangeRequired
+from app.application.auth import (
+    AuthenticationError,
+    AuthService,
+    CsrfError,
+    PasswordChangeRequired,
+)
 from app.domain.accounts import User
-from app.domain.limits import TOKEN_CHARS
+from app.storage.repository import SessionAuth, read_connection, token_digest
 
 SESSION_LIFETIME = timedelta(hours=8)
 
@@ -56,28 +61,12 @@ def _user(row: dict) -> User:
     )
 
 
-def _token_digest(token: str) -> bytes:
-    if (
-        not isinstance(token, str)
-        or len(token) != TOKEN_CHARS
-        or any(
-            not (character.isascii() and (character.isalnum() or character in "-_"))
-            for character in token
-        )
-    ):
-        raise AuthenticationError("会话无效")
-    return hashlib.sha256(token.encode("ascii")).digest()
-
-
 class PostgresAuth:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
         self._rules = AuthService()
 
-    def provision_account(
-        self,
-        opening: AccountOpening,
-    ) -> UUID:
+    def provision_account(self, opening: AccountOpening) -> UUID:
         """Local maintenance only: the operator verifies the member list and delivers privately."""
         if (
             not opening.owner_label.strip()
@@ -130,7 +119,7 @@ class PostgresAuth:
         return issued
 
     def current_session(self, token: str, *, allow_restricted: bool = False) -> SessionPrincipal:
-        with psycopg.connect(self._dsn) as connection:
+        with read_connection(self._dsn) as connection:
             return self.session_in(connection, token, allow_restricted=allow_restricted)
 
     def session_in(
@@ -140,21 +129,26 @@ class PostgresAuth:
         *,
         allow_restricted: bool = False,
         lock_user: bool = False,
+        csrf_token: str | None = None,
     ) -> SessionPrincipal:
-        """Resolve identity inside the caller's transaction, before taking ledger locks."""
-        user, principal = self._load_session(connection, token, lock_user=lock_user)
+        """Resolve identity and CSRF inside the caller's transaction, before ledger locks."""
+        user, principal = self._load_session(
+            connection, token, lock_user=lock_user, csrf_token=csrf_token
+        )
         if user.must_change_password and not allow_restricted:
             raise PasswordChangeRequired("请先修改临时密码")
         return principal
 
     def change_password(
         self,
-        token: str,
+        caller: SessionAuth,
         current_password: str,
         new_password: str,
     ) -> tuple[str, SessionPrincipal]:
         with psycopg.connect(self._dsn) as connection:
-            user, _ = self._load_session(connection, token, lock_user=True)
+            user, _ = self._load_session(
+                connection, caller.token, lock_user=True, csrf_token=caller.csrf_token
+            )
             changed = self._rules.change_password(user, current_password, new_password)
             connection.execute(
                 "UPDATE users SET password_hash=%s, must_change_password=false, "
@@ -165,23 +159,29 @@ class PostgresAuth:
             self._audit(connection, user.id, "PASSWORD_CHANGED")
             return self._issue(connection, changed)
 
-    def logout(self, token: str) -> None:
+    def logout(self, caller: SessionAuth) -> None:
+        digest = token_digest(caller.token, error=AuthenticationError, message="会话无效")
         with psycopg.connect(self._dsn) as connection:
-            user, _ = self._load_session(connection, token, lock_user=True)
-            connection.execute(
-                "DELETE FROM auth_sessions WHERE token_digest=%s", (_token_digest(token),)
+            user, _ = self._load_session(
+                connection,
+                caller.token,
+                lock_user=True,
+                csrf_token=caller.csrf_token,
+                digest=digest,
             )
+            connection.execute("DELETE FROM auth_sessions WHERE token_digest=%s", (digest,))
             self._audit(connection, user.id, "LOGOUT")
 
     @staticmethod
     def _issue(connection: Connection, user: User) -> tuple[str, SessionPrincipal]:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         expires = datetime.now(UTC) + SESSION_LIFETIME
+        digest = token_digest(token, error=AuthenticationError, message="会话无效")
         connection.execute(
             "INSERT INTO auth_sessions "
             "(token_digest,user_id,credential_revision,csrf_token,expires_at) "
             "VALUES (%s,%s,%s,%s,%s)",
-            (_token_digest(token), user.id, user.credential_revision, csrf, expires),
+            (digest, user.id, user.credential_revision, csrf, expires),
         )
         return token, SessionPrincipal(
             user.id,
@@ -198,11 +198,15 @@ class PostgresAuth:
         token: str,
         *,
         lock_user: bool = False,
+        csrf_token: str | None = None,
+        digest: bytes | None = None,
     ) -> tuple[User, SessionPrincipal]:
-        digest = _token_digest(token)
+        session_digest = digest or token_digest(
+            token, error=AuthenticationError, message="会话无效"
+        )
         if lock_user:
             owner = connection.execute(
-                "SELECT user_id FROM auth_sessions WHERE token_digest=%s", (digest,)
+                "SELECT user_id FROM auth_sessions WHERE token_digest=%s", (session_digest,)
             ).fetchone()
             if owner is None:
                 raise AuthenticationError("会话无效")
@@ -213,7 +217,7 @@ class PostgresAuth:
             cursor.execute(
                 "SELECT u.*,s.credential_revision AS session_revision,s.csrf_token,s.expires_at "
                 "FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_digest=%s",
-                (digest,),
+                (session_digest,),
             )
             row = cursor.fetchone()
         if row is None:
@@ -225,6 +229,10 @@ class PostgresAuth:
             or row["session_revision"] != user.credential_revision
         ):
             raise AuthenticationError("会话无效")
+        if csrf_token is not None and not hmac.compare_digest(
+            csrf_token.encode("utf-8"), row["csrf_token"].encode("utf-8")
+        ):
+            raise CsrfError("请求校验失败")
         return user, SessionPrincipal(
             user.id,
             user.account,

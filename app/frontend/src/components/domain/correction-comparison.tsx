@@ -1,10 +1,11 @@
 import type { CategoryInfo, MemberInfo, TransactionInfo, TransactionInput } from "@/api/ledger-api";
+import { memberName } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
 
 export function CorrectionComparison({ base, proposed, members, categories }: {
   base: TransactionInfo; proposed: TransactionInput; members: MemberInfo[]; categories: CategoryInfo[];
 }) {
-  const name = (id: string) => members.find(m => m.id === id)?.display_name ?? "历史成员";
+  const name = (id: string) => memberName(members, id);
   const category = (id: string) => categories.find(c => c.id === id)?.name ?? "历史分类";
   const fields = [
     ["金额",formatMoney(base.amount_cents),formatMoney(proposed.amount_cents)],
