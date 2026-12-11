@@ -404,12 +404,13 @@ def transaction_content(ledger: Ledger, data: dict) -> TransactionContent:
             data["amount_cents"], {mid: members[mid].join_seq for mid in ids}
         )
     else:
-        plan = AllocationPlan(
-            data["amount_cents"],
-            tuple(
-                Allocation(mid, item["amount_cents"]) for mid, item in zip(ids, shares, strict=True)
-            ),
-        )
+        resolved = []
+        for mid, item in zip(ids, shares, strict=True):
+            amount = item["amount_cents"]
+            if amount is None:
+                raise ValueError("指定分摊必须填写每位成员的金额")
+            resolved.append(Allocation(mid, amount))
+        plan = AllocationPlan(data["amount_cents"], tuple(resolved))
     occurred_on = date.fromisoformat(data["occurred_on"])
     require_recordable_date(occurred_on)
     return TransactionContent(
@@ -449,13 +450,15 @@ def version_info(
     reviewed_at = None
     voided_by, voided_at = None, None
     if version.status == TransactionStatus.VOID:
-        voided_by, voided_at = connection.execute(
+        void_row = connection.execute(
             "SELECT actor_membership_id,created_at FROM audit_logs "
             "WHERE object_version_id=%s AND (action='VOID' OR "
             "(action='APPROVE_CHANGE' AND after_json->'request'->>'kind'='VOID')) "
             "ORDER BY created_at DESC LIMIT 1",
             (version.id,),
         ).fetchone()
+        if void_row is not None:
+            voided_by, voided_at = void_row
     if version.reviewed_by_membership_id is not None:
         reviewed_at = connection.execute(
             "SELECT max(created_at) FROM audit_logs WHERE object_version_id=%s AND action=ANY(%s) "

@@ -1,0 +1,80 @@
+name: Shared Ledger CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  backend-test:
+    name: Backend Lint & Test (Python + PostgreSQL)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ledger_ci_password
+          POSTGRES_DB: ledger_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install backend dependencies
+        run: uv --directory app/backend sync --locked
+
+      - name: Run Ruff lint and format checks
+        run: |
+          uv --directory app/backend run ruff check app tests
+          uv --directory app/backend run ruff format --check app tests
+
+      - name: Run unit and integration tests with coverage
+        env:
+          DATABASE_URL: postgresql://ledger:ledger_ci_password@127.0.0.1:5432/ledger_test
+        run: |
+          uv --directory app/backend run pytest tests/ \
+            --cov=app.domain.allocations \
+            --cov=app.domain.accounting \
+            --cov=app.domain.repayments \
+            --cov=app.domain.accounts \
+            --cov-branch \
+            --cov-report=term-missing -v
+
+  frontend-build:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix app/frontend ci --ignore-scripts
+
+      - name: Typecheck and build Vite bundle
+        run: npm --prefix app/frontend run build

@@ -13,6 +13,8 @@ class Allocation:
     amount_cents: int
 
     def __post_init__(self) -> None:
+        if isinstance(self.amount_cents, bool) or not isinstance(self.amount_cents, int):
+            raise ValueError("分配金额必须是非负整数分")
         if self.amount_cents < 0:
             raise ValueError("分配金额必须是非负整数分")
 
@@ -25,7 +27,11 @@ class AllocationPlan:
     shares: tuple[Allocation, ...]
 
     def __post_init__(self) -> None:
-        if not 1 <= self.amount_cents <= MAX_TRANSACTION_CENTS:
+        if (
+            isinstance(self.amount_cents, bool)
+            or not isinstance(self.amount_cents, int)
+            or not 1 <= self.amount_cents <= MAX_TRANSACTION_CENTS
+        ):
             raise ValueError("收支金额必须为1至9,999,999整数分")
         shares = tuple(self.shares)
         if not shares:
@@ -41,6 +47,12 @@ class AllocationPlan:
         cls, amount_cents: int, member_join_sequences: Mapping[UUID, int]
     ) -> "AllocationPlan":
         """The caller supplies verified members and their fixed first-join sequences."""
+        if (
+            isinstance(amount_cents, bool)
+            or not isinstance(amount_cents, int)
+            or not 1 <= amount_cents <= MAX_TRANSACTION_CENTS
+        ):
+            raise ValueError("收支金额必须为1至9,999,999整数分")
         if not member_join_sequences:
             raise ValueError("至少选择一位分配成员")
         sequences = tuple(member_join_sequences.values())

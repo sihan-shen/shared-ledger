@@ -29,7 +29,7 @@ Store = Annotated[
 class RepaymentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     payee_id: UUID
-    amount_cents: int = Field(strict=True, gt=0)
+    amount_cents: int = Field(strict=True, gt=0, le=9_999_999_999)
 
 
 class RepaymentQuery(PaginationQuery):

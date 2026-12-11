@@ -97,11 +97,12 @@ class PostgresSettlement:
                 "SELECT action,created_at FROM audit_logs WHERE id=%s AND ledger_id=%s",
                 (repayment.trigger_audit_id, ledger.id),
             ).fetchone()
-            trigger = {
-                "operation_id": repayment.trigger_audit_id,
-                "action": row[0],
-                "created_at": row[1],
-            }
+            if row is not None:
+                trigger = {
+                    "operation_id": repayment.trigger_audit_id,
+                    "action": row[0],
+                    "created_at": row[1],
+                }
         return {
             **repayment_snapshot(repayment),
             "can_confirm": pending and actor.id == repayment.payee_id,

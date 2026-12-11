@@ -143,6 +143,8 @@ class ChangeRequest:
         self.require_pending()
         if self.kind != ChangeKind.CORRECTION:
             raise ValueError("作废申请如需修改原因，请撤回后新建申请")
+        if proposed is None or self.proposed is None:
+            raise ValueError("更正必须提供完整有效内容")
         if (self.refund_metadata is None) != (refund_metadata is None):
             raise ValueError("不能在编辑时更换普通／退款用途")
         if proposed.type != self.proposed.type:

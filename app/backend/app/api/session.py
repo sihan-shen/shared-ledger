@@ -24,7 +24,7 @@ IdempotencyKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 class RevisionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    expected_revision: int = Field(strict=True, ge=1)
+    expected_revision: int = Field(strict=True, ge=1, le=2_147_483_647)
 
 
 class ReasonInput(RevisionInput):
@@ -33,7 +33,7 @@ class ReasonInput(RevisionInput):
 
 class PaginationQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    offset: int = Field(default=0, ge=0)
+    offset: int = Field(default=0, ge=0, le=2_147_483_647)
     limit: int = Field(default=50, ge=1, le=100)
 
 
